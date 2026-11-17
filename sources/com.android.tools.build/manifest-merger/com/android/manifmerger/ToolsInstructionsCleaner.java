@@ -40,16 +40,16 @@ import java.util.List;
 /**
  * Removes all "tools:" statements from the resulting xml.
  *
- * All attributes belonging to the {@link com.android.SdkConstants#ANDROID_URI} namespace will be
+ * <p>All attributes belonging to the {@link com.android.SdkConstants#TOOLS_URI} namespace will be
  * removed. If an element contained a "tools:node=\"remove\"" attribute, the element will be
  * deleted. And elements that are themselves in the tools namespace will also be removed.
  */
 @Immutable
 public class ToolsInstructionsCleaner {
 
-    private static final String REMOVE_OPERATION_XML_MAME =
+    private static final String REMOVE_OPERATION_XML_NAME =
             NodeOperationType.REMOVE.toCamelCaseName();
-    private static final String REMOVE_ALL_OPERATION_XML_MAME =
+    private static final String REMOVE_ALL_OPERATION_XML_NAME =
             NodeOperationType.REMOVE_ALL.toCamelCaseName();
 
     /**
@@ -57,7 +57,7 @@ public class ToolsInstructionsCleaner {
      *
      * @param document the document to clean
      * @param logger logger to use in case of errors and warnings.
-     * @return the cleaned document or null if an error occurred.
+     * @return the cleaned document or {@link Optional#absent()} if an error occurred.
      */
     public static Optional<Document> cleanToolsReferences(
             @NotNull ManifestMerger2.MergeType mergeType,
@@ -103,9 +103,11 @@ public class ToolsInstructionsCleaner {
             if (nodeOperation != null) {
                 String operationValue = nodeOperation.getNodeValue();
                 boolean hasSelector =
-                        namedNodeMap.getNamedItemNS(SdkConstants.TOOLS_URI, "selector") != null;
-                if (operationValue.equals(REMOVE_ALL_OPERATION_XML_MAME)
-                        || (operationValue.equals(REMOVE_OPERATION_XML_MAME) && !hasSelector)) {
+                        namedNodeMap.getNamedItemNS(
+                                        SdkConstants.TOOLS_URI, Selector.SELECTOR_LOCAL_NAME)
+                                != null;
+                if (operationValue.equals(REMOVE_ALL_OPERATION_XML_NAME)
+                        || (operationValue.equals(REMOVE_OPERATION_XML_NAME) && !hasSelector)) {
 
                     if (parent == null) {
                         logger.error(

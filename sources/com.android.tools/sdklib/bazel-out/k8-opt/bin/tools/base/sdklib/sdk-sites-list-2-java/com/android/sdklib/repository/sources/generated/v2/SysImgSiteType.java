@@ -19,9 +19,9 @@ import com.android.repository.impl.meta.TrimStringAdapter;
  * 
  * An SDK sys-img site.
  * 
- * <p>Java class for sysImgSiteType complex type.
+ * <p>Java class for sysImgSiteType complex type</p>.
  * 
- * <p>The following schema fragment specifies the expected content contained within this class.
+ * <p>The following schema fragment specifies the expected content contained within this class.</p>
  * 
  * <pre>
  * &lt;complexType name="sysImgSiteType"&gt;

@@ -28,6 +28,7 @@ import com.android.ide.common.blame.SourcePosition;
 import com.android.ide.common.xml.XmlFormatPreferences;
 import com.android.ide.common.xml.XmlFormatStyle;
 import com.android.ide.common.xml.XmlPrettyPrinter;
+import com.android.sdklib.AndroidVersion;
 import com.android.sdklib.SdkVersionInfo;
 import com.android.utils.Pair;
 import com.android.utils.PositionXmlParser;
@@ -70,7 +71,7 @@ public class XmlDocument {
     /**
      * Clones and transforms an XML document.
      *
-     * @return a pair of document and flag on whether new document is differ from original one.
+     * @return a pair of document and flag on whether new document differs from original one.
      */
     @NotNull
     public Pair<Document, Boolean> cloneAndTransform(
@@ -170,7 +171,7 @@ public class XmlDocument {
     }
 
     /**
-     * merge this higher priority document with a higher priority document.
+     * merge this higher priority document with a lower priority document.
      *
      * @param lowerPriorityDocument the lower priority document to merge in.
      * @param mergingReportBuilder the merging report to record errors and actions.
@@ -193,7 +194,7 @@ public class XmlDocument {
     }
 
     /**
-     * merge this higher priority document with a higher priority document.
+     * merge this higher priority document with a lower priority document.
      *
      * @param lowerPriorityDocument the lower priority document to merge in.
      * @param mergingReportBuilder the merging report to record errors and actions.
@@ -590,8 +591,10 @@ public class XmlDocument {
         Preconditions.checkArgument(!Strings.isNullOrEmpty(attributeVersion));
         if (Character.isDigit(attributeVersion.charAt(0))) {
             try {
-                return Integer.parseInt(attributeVersion);
-            } catch (NumberFormatException e) {
+                return AndroidVersion.fromString(attributeVersion)
+                        .getAndroidApiLevel()
+                        .getMajorVersion();
+            } catch (IllegalArgumentException e) {
                 return INVALID_SDK_VERSION;
             }
         }

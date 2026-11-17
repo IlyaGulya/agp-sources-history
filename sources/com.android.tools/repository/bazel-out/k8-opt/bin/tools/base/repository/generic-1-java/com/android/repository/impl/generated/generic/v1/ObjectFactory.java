@@ -34,7 +34,7 @@ public class ObjectFactory
     extends GenericFactory
 {
 
-    private final static QName _Repository_QNAME = new QName("http://schemas.android.com/repository/android/generic/01", "repository");
+    private static final QName _Repository_QNAME = new QName("http://schemas.android.com/repository/android/generic/01", "repository");
 
     /**
      * Create a new ObjectFactory that can be used to create new instances of schema derived classes for package: com.android.repository.impl.generated.generic.v1

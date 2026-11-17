@@ -34,7 +34,7 @@ public class ObjectFactory
     extends SysImgFactory
 {
 
-    private final static QName _SdkSysImg_QNAME = new QName("http://schemas.android.com/sdk/android/repo/sys-img2/03", "sdk-sys-img");
+    private static final QName _SdkSysImg_QNAME = new QName("http://schemas.android.com/sdk/android/repo/sys-img2/03", "sdk-sys-img");
 
     /**
      * Create a new ObjectFactory that can be used to create new instances of schema derived classes for package: com.android.sdklib.repository.generated.sysimg.v3

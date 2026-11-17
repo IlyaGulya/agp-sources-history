@@ -29,7 +29,7 @@ import javax.xml.namespace.QName;
 @SuppressWarnings("override")
 public class ObjectFactory {
 
-    private final static QName _SiteList_QNAME = new QName("http://schemas.android.com/repository/android/sites-common/1", "site-list");
+    private static final QName _SiteList_QNAME = new QName("http://schemas.android.com/repository/android/sites-common/1", "site-list");
 
     /**
      * Create a new ObjectFactory that can be used to create new instances of schema derived classes for package: com.android.repository.impl.sources.generated.v1

@@ -30,7 +30,7 @@ import com.android.repository.impl.sources.generated.v1.SiteListType;
 @SuppressWarnings("override")
 public class ObjectFactory {
 
-    private final static QName _SdkAddonsList_QNAME = new QName("http://schemas.android.com/sdk/android/addons-list/6", "sdk-addons-list");
+    private static final QName _SdkAddonsList_QNAME = new QName("http://schemas.android.com/sdk/android/addons-list/6", "sdk-addons-list");
 
     /**
      * Create a new ObjectFactory that can be used to create new instances of schema derived classes for package: com.android.sdklib.repository.sources.generated.v6

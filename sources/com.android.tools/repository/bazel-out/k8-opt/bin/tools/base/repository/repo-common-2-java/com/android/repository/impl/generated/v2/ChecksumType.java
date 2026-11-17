@@ -18,9 +18,9 @@ import com.android.repository.impl.meta.TrimStringAdapter;
  * 
  * The checksum of the archive.
  * 
- * <p>Java class for checksumType complex type.
+ * <p>Java class for checksumType complex type</p>.
  * 
- * <p>The following schema fragment specifies the expected content contained within this class.
+ * <p>The following schema fragment specifies the expected content contained within this class.</p>
  * 
  * <pre>
  * &lt;complexType name="checksumType"&gt;
@@ -46,6 +46,10 @@ public class ChecksumType
     extends Checksum
 {
 
+    /**
+     * The value of a checksum as a series of hex values.
+     * 
+     */
     @XmlValue
     @XmlJavaTypeAdapter(TrimStringAdapter.class)
     protected String value;
@@ -54,9 +58,7 @@ public class ChecksumType
     protected String type;
 
     /**
-     * 
-     *                 The value of a checksum as a series of hex values.
-     *             
+     * The value of a checksum as a series of hex values.
      * 
      * @return
      *     possible object is
@@ -74,6 +76,7 @@ public class ChecksumType
      *     allowed object is
      *     {@link String }
      *     
+     * @see #getValue()
      */
     public void setValue(String value) {
         this.value = value;

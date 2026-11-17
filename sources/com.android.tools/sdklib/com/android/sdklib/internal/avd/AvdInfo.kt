@@ -103,7 +103,10 @@ data class AvdInfo(
   }
 
   val androidVersion: AndroidVersion
-    get() = getProperty(ConfigKey.TARGET)?.let { AndroidTargetHash.getPlatformVersion(it) } ?: AndroidVersion.DEFAULT
+    get() =
+      systemImage?.androidVersion
+        ?: getProperty(ConfigKey.TARGET)?.let { AndroidTargetHash.getPlatformVersion(it) }
+        ?: AndroidVersion.DEFAULT
 
   val cpuArch: String
     get() = properties[ConfigKey.CPU_ARCH] ?: SdkConstants.CPU_ARCH_ARM
@@ -165,6 +168,11 @@ data class AvdInfo(
 
   val isAiGlassesCompatibleDevice: Boolean
     get() = hasTag(SystemImageTags.AI_GLASSES_COMPATIBLE_TAG.getId())
+
+  val isDisplayless: Boolean
+    get() =
+      properties[ConfigKey.DISPLAYLESS] == "yes" ||
+        (isAiGlassesDevice && properties[HardwareProperties.HW_LCD_WIDTH] == null && properties[HardwareProperties.HW_LCD_HEIGHT] == null)
 
   companion object {
     /** Extracts the name of the AVD from the file name. */
