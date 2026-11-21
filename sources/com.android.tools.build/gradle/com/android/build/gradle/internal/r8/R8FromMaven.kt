@@ -36,26 +36,12 @@ class R8FromMaven(val r8Classpath: FileCollection, val version: String) {
 
     @JvmStatic
     fun create(project: Project, projectOptions: ProjectOptions): R8FromMaven {
-      return create(project, projectOptions::get, null)
-    }
-
-    @JvmStatic
-    fun create(
-      project: Project,
-      projectOptions: ProjectOptions,
-      versionOverrideProvider: (() -> String?)?,
-    ): R8FromMaven {
-      return create(project, projectOptions::get, versionOverrideProvider)
-    }
-
-    @JvmStatic
-    fun create(project: Project, stringOption: (option: StringOption) -> String?): R8FromMaven {
-      return create(project, stringOption, null)
+      return create(project, projectOptions::get)
     }
 
     /**
-     * Resolves the R8 compiler JARs, prioritizing an explicit [versionOverrideProvider] (e.g., from module experimental properties) over
-     * [StringOption.R8_VERSION_OVERRIDE], falling back to [R8Version.VERSION_AGP_WAS_SHIPPED_WITH].
+     * Resolves the R8 compiler JARs, using [StringOption.R8_VERSION_OVERRIDE] if set, falling back to
+     * [R8Version.VERSION_AGP_WAS_SHIPPED_WITH].
      *
      * An override must not be older than [R8Version.VERSION_AGP_WAS_SHIPPED_WITH], the minimum R8 version this version of AGP supports,
      * because AGP calls R8 APIs that older versions lack. An older override fails with an [InvalidUserDataException]. Overrides that cannot
@@ -64,14 +50,8 @@ class R8FromMaven(val r8Classpath: FileCollection, val version: String) {
      * @throws InvalidUserDataException if the override is older than [R8Version.VERSION_AGP_WAS_SHIPPED_WITH]
      */
     @JvmStatic
-    fun create(
-      project: Project,
-      stringOption: (option: StringOption) -> String?,
-      versionOverrideProvider: (() -> String?)?,
-    ): R8FromMaven {
-      val explicitOverride = versionOverrideProvider?.invoke()?.trim()
-      val optionOverride = stringOption(StringOption.R8_VERSION_OVERRIDE)?.trim()
-      val versionOverride = if (!explicitOverride.isNullOrEmpty()) explicitOverride else optionOverride
+    fun create(project: Project, stringOption: (option: StringOption) -> String?): R8FromMaven {
+      val versionOverride = stringOption(StringOption.R8_VERSION_OVERRIDE)?.trim()
       val version =
         if (!versionOverride.isNullOrEmpty()) {
           checkMinimumR8Version(versionOverride)
@@ -106,13 +86,10 @@ class R8FromMaven(val r8Classpath: FileCollection, val version: String) {
 }
 
 /**
- * Returns the R8 classpath that tasks should load into the isolated R8 ClassLoader, or `null` to run the R8 bundled with AGP.
+ * The [ShrinkerVersion] the build runs, for filtering version-targeted consumer rules (`META-INF/com.android.tools/r8-from-...`).
  *
- * The Maven-resolved [R8FromMaven.r8Classpath] is only used when [StringOption.R8_VERSION_OVERRIDE] is set. Otherwise tasks use AGP's
- * bundled R8, which needs no dependency resolution and works offline. Overrides older than [R8Version.VERSION_AGP_WAS_SHIPPED_WITH] are
- * rejected by [R8FromMaven.create].
- *
- * TODO: always return [R8FromMaven.r8Classpath] once R8 is no longer bundled with AGP.
+ * Falls back to [ShrinkerVersion.R8] when the version override cannot be parsed as a version (for example, a dynamic version), matching the
+ * leniency of [R8FromMaven.create].
  */
-fun isolatedR8Classpath(projectOptions: ProjectOptions, r8FromMaven: R8FromMaven?): FileCollection? =
-  if (projectOptions[StringOption.R8_VERSION_OVERRIDE].isNullOrBlank()) null else r8FromMaven?.r8Classpath
+fun effectiveShrinkerVersion(r8FromMaven: R8FromMaven): ShrinkerVersion =
+  ShrinkerVersion.tryParse(r8FromMaven.version) ?: ShrinkerVersion.R8

@@ -34,6 +34,8 @@ class CoverageXmlGenerator {
    * @param reportName Human-readable name for the report (e.g., "debug")
    * @param testPackageId Optional package ID of the test app to filter out from the report
    * @param exclusions Optional set of class names or package prefixes to exclude
+   * @param projectClasses Internal names of the classes that the project compiles, reported even without a source in [sourceFolders]
+   * @param generatedCode The code that annotations mark as generated, which is left out
    */
   fun generate(
     metadataFile: File,
@@ -43,10 +45,13 @@ class CoverageXmlGenerator {
     testPackageId: String? = null,
     exclusions: Set<String> = emptySet(),
     sourceFolders: Collection<File> = emptyList(),
+    projectClasses: Set<String> = emptySet(),
+    generatedCode: GeneratedCode = GeneratedCode(),
   ) {
     val coverageData = decoder.decode(metadataFile, hitsFile)
 
-    val reportModel = aggregator.aggregate(coverageData, reportName, testPackageId, exclusions, sourceFolders)
+    val reportModel =
+      aggregator.aggregate(coverageData, reportName, testPackageId, exclusions, sourceFolders, projectClasses, generatedCode)
 
     writer.write(reportModel, outputFile)
   }

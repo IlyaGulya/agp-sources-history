@@ -25,8 +25,8 @@ import java.util.concurrent.ExecutorService
 /**
  * Entry points into R8 that AGP can call across the isolated R8 ClassLoader boundary.
  *
- * This interface is loaded by AGP's own ClassLoader (see `R8ClassloaderBuildService`), while its implementation may be loaded next to a
- * different R8 version in the isolated ClassLoader. It must therefore only use types that come from AGP's ClassLoader: JDK types,
+ * This interface is loaded by AGP's own ClassLoader (see `R8ClassloaderBuildService`), while its implementation is loaded next to the
+ * Maven-resolved R8 in the isolated ClassLoader. It must therefore only use types that come from AGP's ClassLoader: JDK types,
  * [MessageReceiver], and the R8-free config types such as [ToolConfig]. It must not reference `com.android.tools.r8.*`.
  */
 interface R8Tools {
@@ -113,4 +113,28 @@ interface R8Tools {
     messageReceiver: MessageReceiver,
     useNoOpGlobalSyntheticsConsumer: Boolean,
   ): DexArchiveBuilder
+
+  /** Creates a D8 [DexArchiveMerger]. */
+  fun createD8DexMerger(
+    messageReceiver: MessageReceiver,
+    dexingType: DexingType,
+    minSdkVersion: Int,
+    isDebuggable: Boolean,
+    d8ExecutorService: ExecutorService,
+  ): DexArchiveMerger
+
+  /**
+   * Same parameters as D8MainDexList.generate, so the implementation just forwards them. Failures are thrown as
+   * D8MainDexList.MainDexListException, which is shared with AGP's ClassLoader.
+   */
+  fun generateMainDexList(
+    mainDexRules: List<String>,
+    mainDexRulesFiles: List<Path>,
+    programFiles: Collection<Path>,
+    libraryFiles: Collection<Path>,
+    messageReceiver: MessageReceiver,
+  ): List<String>
+
+  /** Same parameters as GlobalSyntheticsGeneratorTool.generate, so the implementation just forwards them. */
+  fun generateGlobalSynthetics(bootClasspath: Collection<Path>, minSdk: Int, outputDir: Path)
 }

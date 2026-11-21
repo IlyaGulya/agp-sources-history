@@ -17,11 +17,15 @@
 package com.android.build.gradle.internal.tasks
 
 import com.android.build.gradle.internal.component.ApkCreationConfig
+import com.android.build.gradle.internal.dexing.IsolatedR8TaskInputs
+import com.android.build.gradle.internal.dexing.configureIsolatedR8
+import com.android.build.gradle.internal.dexing.createR8Tools
+import com.android.build.gradle.internal.dexing.withR8ClassLoader
+import com.android.build.gradle.internal.dexing.wrapIsolatedR8Failures
 import com.android.build.gradle.internal.scope.InternalArtifactType
 import com.android.build.gradle.internal.tasks.factory.VariantTaskCreationAction
 import com.android.build.gradle.internal.utils.setDisallowChanges
 import com.android.buildanalyzer.common.TaskCategory
-import com.android.builder.dexing.GlobalSyntheticsGeneratorTool
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.Property
@@ -44,7 +48,7 @@ import org.gradle.api.tasks.TaskProvider
  */
 @CacheableTask
 @BuildAnalyzer(primaryTaskCategory = TaskCategory.DEXING)
-abstract class GlobalSyntheticsGeneratorTask : NonIncrementalTask() {
+abstract class GlobalSyntheticsGeneratorTask : NonIncrementalTask(), IsolatedR8TaskInputs {
 
   @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val bootClasspath: ConfigurableFileCollection
 
@@ -59,7 +63,10 @@ abstract class GlobalSyntheticsGeneratorTask : NonIncrementalTask() {
 
     com.android.utils.FileUtils.cleanOutputDir(outputLocation.toFile())
 
-    GlobalSyntheticsGeneratorTool.generate(libraryPaths, minApi, outputLocation)
+    withR8ClassLoader(r8Classpath, r8ClassloaderBuildService) { r8ClassLoader ->
+      val r8Tools = createR8Tools(r8ClassLoader)
+      wrapIsolatedR8Failures { r8Tools.generateGlobalSynthetics(libraryPaths, minApi, outputLocation) }
+    }
   }
 
   class CreationAction(creationConfig: ApkCreationConfig) :
@@ -82,6 +89,7 @@ abstract class GlobalSyntheticsGeneratorTask : NonIncrementalTask() {
       super.configure(task)
       task.minSdk.setDisallowChanges(creationConfig.dexing.minSdkVersionForDexing)
       task.bootClasspath.from(creationConfig.global.bootClasspath)
+      task.configureIsolatedR8(task.project, creationConfig.services)
     }
   }
 }

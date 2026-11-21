@@ -50,7 +50,6 @@ import com.android.build.gradle.internal.component.ConsumableCreationConfig
 import com.android.build.gradle.internal.component.DeviceTestCreationConfig
 import com.android.build.gradle.internal.component.TargetSdkAwareConfig
 import com.android.build.gradle.internal.component.TestSuiteCreationConfig
-import com.android.build.gradle.internal.component.TestSuiteTargetCreationConfig
 import com.android.build.gradle.internal.component.TestVariantCreationConfig
 import com.android.build.gradle.internal.component.VariantCreationConfig
 import com.android.build.gradle.internal.dependency.AdditionalArtifactType
@@ -101,7 +100,6 @@ import com.android.builder.model.v2.ide.AndroidGradlePluginProjectFlags.BooleanF
 import com.android.builder.model.v2.ide.ArtifactDependencies
 import com.android.builder.model.v2.ide.ArtifactDependenciesAdjacencyList
 import com.android.builder.model.v2.ide.BasicArtifact
-import com.android.builder.model.v2.ide.BasicTestSuiteArtifact
 import com.android.builder.model.v2.ide.BundleInfo
 import com.android.builder.model.v2.ide.BytecodeTransformation
 import com.android.builder.model.v2.ide.CodeShrinker
@@ -110,7 +108,9 @@ import com.android.builder.model.v2.ide.SourceProvider
 import com.android.builder.model.v2.ide.SourceSetContainer
 import com.android.builder.model.v2.ide.SyncIssue
 import com.android.builder.model.v2.ide.TestInfo
-import com.android.builder.model.v2.ide.TestSuiteArtifact
+import com.android.builder.model.v2.ide.TestSuiteDeviceArtifact
+import com.android.builder.model.v2.ide.TestSuiteHostArtifact
+import com.android.builder.model.v2.ide.TestSuiteVariantTarget
 import com.android.builder.model.v2.ide.TestedTargetVariant
 import com.android.builder.model.v2.models.AndroidDsl
 import com.android.builder.model.v2.models.AndroidProject
@@ -271,7 +271,7 @@ class ModelBuilder<ExtensionT : CommonExtension>(
      * change, such as removing an older model method not called by current versions of Studio, the MINIMUM_MODEL_CONSUMER version must be
      * increased to exclude all older versions of Studio that called that method.
      */
-    val modelProducer = VersionImpl(24, 0, humanReadable = "Android Gradle Plugin 9.1")
+    val modelProducer = VersionImpl(25, 0, humanReadable = "Android Gradle Plugin 9.1")
     /**
      * The minimum required model consumer version, to allow AGP to control support for older versions of Android Studio.
      *
@@ -357,27 +357,17 @@ class ModelBuilder<ExtensionT : CommonExtension>(
       }
     }
 
-    val testSuiteBuilders = gatherTestSuites(variantModel.testSuites)
+    val testSuiteConfigs = gatherTestSuites(variantModel.testSuites)
 
     // gather test suites
-    val testSuites: List<BasicTestSuiteImpl> = testSuiteBuilders.map { testSuiteBuilder ->
-      val testSuiteSourcesModel = getTestSuiteSources(sourceSets = testSuiteBuilder.suite.sources, isGenerated = false)
+    val testSuites: List<BasicTestSuiteImpl> = testSuiteConfigs.map { testSuite ->
+      val testSuiteSourcesModel = getTestSuiteSources(sourceSets = testSuite.sources, isGenerated = false)
 
       BasicTestSuiteImpl(
-        name = testSuiteBuilder.suite.name,
+        name = testSuite.name,
         assets = testSuiteSourcesModel.assets,
         hostJars = testSuiteSourcesModel.hostJar,
         testApks = testSuiteSourcesModel.testApk,
-        targetsByVariant =
-          testSuiteBuilder.variantsTargets.map { testSuiteVariantBuilder ->
-            TestSuiteVariantTargetImpl(
-              testSuiteVariantBuilder.targetedVariant,
-              testSuiteVariantBuilder.targets.map { mapEntry ->
-                val variantSpecificTarget = mapEntry.value
-                TestSuiteTargetImpl(variantSpecificTarget.name, variantSpecificTarget.testTaskName, variantSpecificTarget.targetDevices)
-              },
-            )
-          },
       )
     }
 
@@ -466,39 +456,13 @@ class ModelBuilder<ExtensionT : CommonExtension>(
     sourceDirectories?.variantSourcesForModel { it.shouldBeAddedToIdeModel && it.isGenerated == isGenerated } ?: emptyList()
 
   /**
-   * Intermediary data structure to hold the suite and all its associated targets built from the variant objects. In many ways, it mirrors
-   * how the DSL for test suite is organized but uses the variant objects to build it instead of the DSL.
+   * Returns one [TestSuiteCreationConfig] per test suite of this project.
+   *
+   * A [TestSuiteCreationConfig] is created for each variant targeted by a test suite, so the same suite can appear several times in
+   * [testSuites]. Only the variant agnostic information (name, sources, JUnit engines) of the first one is used.
    */
-  class TestSuiteModelBuilder(val suite: TestSuiteCreationConfig, val variantsTargets: MutableList<TestSuiteTargetModelBuilder>) {
-    class TestSuiteTargetModelBuilder(val targetedVariant: String, val targets: Map<String, TestSuiteTargetCreationConfig>)
-  }
-
-  /**
-   * Gather all test suites for this project.
-   *
-   * This is a bit tricky. Test suites are defined at the project level and can have multiple targets, each targeting a particular variant.
-   * However at the variant modeling level, each variant can have multiple test suites each targeting the variant in question. So we need to
-   * translate this variant model where a variant can have multiple test suites each with targets all targeting the variant to a project
-   * level model where each test suites is associated to all its targets, irrespective of the variants they target.
-   *
-   * variants -> testSuites -> targets (for that variant)
-   *
-   * must become
-   *
-   * project -> testSuites -> targets (for all variants).
-   */
-  private fun gatherTestSuites(testSuites: Collection<TestSuiteCreationConfig>): Collection<TestSuiteModelBuilder> {
-
-    val suites: MutableMap<String, TestSuiteModelBuilder> = mutableMapOf()
-
-    for (testSuite in testSuites) {
-      val testSuiteModelBuilder = suites.getOrPut(testSuite.name) { TestSuiteModelBuilder(testSuite, mutableListOf()) }
-      testSuiteModelBuilder.variantsTargets.add(
-        TestSuiteModelBuilder.TestSuiteTargetModelBuilder(testSuite.testedVariant.name, testSuite.targets)
-      )
-    }
-
-    return suites.values.toList()
+  private fun gatherTestSuites(testSuites: Collection<TestSuiteCreationConfig>): List<TestSuiteCreationConfig> {
+    return testSuites.distinctBy { it.name }
   }
 
   /**
@@ -681,13 +645,13 @@ class ModelBuilder<ExtensionT : CommonExtension>(
 
     val desugarLibConfig = if (extension.compileOptions.isCoreLibraryDesugaringEnabled) getDesugarLibConfigFile(project) else listOf()
 
-    val testSuiteBuilders: Collection<TestSuiteModelBuilder> = gatherTestSuites(variantModel.testSuites)
+    val testSuiteConfigs = gatherTestSuites(variantModel.testSuites)
 
-    val suites = testSuiteBuilders.map { testSuiteBuilder ->
-      val testSuiteSourcesModel = getTestSuiteSources(sourceSets = testSuiteBuilder.suite.sources, isGenerated = true)
+    val suites = testSuiteConfigs.map { testSuite ->
+      val testSuiteSourcesModel = getTestSuiteSources(sourceSets = testSuite.sources, isGenerated = true)
       TestSuiteImpl(
-        name = testSuiteBuilder.suite.name,
-        junitEngineInfo = JUnitEngineInfoImpl(testSuiteBuilder.suite.junitEngineSpec.includeEngines),
+        name = testSuite.name,
+        junitEngineInfo = JUnitEngineInfoImpl(testSuite.junitEngineSpec.includeEngines),
         generatedAssets = testSuiteSourcesModel.assets,
         generatedHostJars = testSuiteSourcesModel.hostJar,
         generatedTestApks = testSuiteSourcesModel.testApk,
@@ -985,18 +949,23 @@ class ModelBuilder<ExtensionT : CommonExtension>(
     (variant as? HasHostTestsCreationConfig)?.hostTests?.values?.forEach { hostTest ->
       hostTestArtifacts[hostTest.componentType.artifactName] = createBasicArtifact(hostTest, features)
     }
-    val testSuiteArtifacts = mutableMapOf<String, BasicTestSuiteArtifact>()
+    val testSuiteVariantTargets = mutableMapOf<String, TestSuiteVariantTarget>()
     (variant as? HasTestSuitesCreationConfig)?.suites?.values?.forEach { testSuite ->
-      testSuiteArtifacts[testSuite.name] =
-        // reconcile with reworked model.
-        BasicTestSuiteArtifactImpl(testSuite.name)
+      testSuiteVariantTargets[testSuite.name] =
+        TestSuiteVariantTargetImpl(
+          testSuiteName = testSuite.name,
+          targets =
+            testSuite.targets.values.map { target ->
+              TestSuiteTargetImpl(target.name, target.testTaskName, target.targetDevices)
+            },
+        )
     }
     return BasicVariantImpl(
       name = variant.name,
       mainArtifact = createBasicArtifact(variant, features),
       deviceTestArtifacts = deviceTestArtifacts,
       hostTestArtifacts = hostTestArtifacts,
-      testSuiteArtifacts = testSuiteArtifacts,
+      testSuiteVariantTargets = testSuiteVariantTargets,
       testFixturesArtifact = (variant as? HasTestFixtures)?.testFixtures?.let { createBasicArtifact(it, features) },
       buildType = variant.buildType,
       productFlavors = variant.productFlavorList.map { it.name },
@@ -1019,10 +988,21 @@ class ModelBuilder<ExtensionT : CommonExtension>(
     (variant as? HasHostTestsCreationConfig)?.hostTests?.values?.forEach { hostTest ->
       hostTestArtifacts[hostTest.componentType.artifactName] = createJavaArtifact(hostTest)
     }
-    val testSuiteArtifacts = mutableMapOf<String, TestSuiteArtifact>()
-    (variant as? HasTestSuitesCreationConfig)?.suites?.values?.let { testSuites ->
-      gatherTestSuites(testSuites).forEach { testSuiteBuilder ->
-        testSuiteArtifacts[testSuiteBuilder.suite.name] = createTestSuiteArtifact(testSuiteBuilder)
+    val testSuiteHostArtifacts = mutableMapOf<String, TestSuiteHostArtifact>()
+    val testSuiteDeviceArtifacts = mutableMapOf<String, TestSuiteDeviceArtifact>()
+    (variant as? HasTestSuitesCreationConfig)?.suites?.values?.forEach { testSuite ->
+      for (sourceContainer in testSuite.sourceContainers) {
+        // ASSETS sources do not have a creationConfig (see TestSuiteSourceContainer.initializeCreationConfig) and have nothing to
+        // compile, so they produce no artifact.
+        val component = sourceContainer.creationConfig ?: continue
+        when (sourceContainer.source.type) {
+          TestSuiteSourceType.HOST_JAR ->
+            testSuiteHostArtifacts[sourceContainer.identifier] = createTestSuiteHostArtifact(testSuite.name, sourceContainer, component)
+          TestSuiteSourceType.TEST_APK ->
+            testSuiteDeviceArtifacts[sourceContainer.identifier] = createTestSuiteDeviceArtifact(testSuite.name, sourceContainer, component)
+          // Assets are not compiled on their own, so they have no artifact.
+          TestSuiteSourceType.ASSETS -> {}
+        }
       }
     }
     return VariantImpl(
@@ -1031,7 +1011,8 @@ class ModelBuilder<ExtensionT : CommonExtension>(
       mainArtifact = createAndroidArtifact(variant),
       deviceTestArtifacts = deviceTestArtifacts,
       hostTestArtifacts = hostTestArtifacts,
-      testSuiteArtifacts = testSuiteArtifacts,
+      testSuiteHostArtifacts = testSuiteHostArtifacts,
+      testSuiteDeviceArtifacts = testSuiteDeviceArtifacts,
       testFixturesArtifact = (variant as? HasTestFixtures)?.testFixtures?.let { createAndroidArtifact(it) },
       testedTargetVariant = getTestTargetVariant(variant),
       runTestInSeparateProcess = ModulePropertyKey.BooleanWithDefault.SELF_INSTRUMENTING.getValue(variant.experimentalProperties.get()),
@@ -1047,25 +1028,105 @@ class ModelBuilder<ExtensionT : CommonExtension>(
     )
   }
 
-  private fun createTestSuiteArtifact(testSuiteModelBuilder: TestSuiteModelBuilder): TestSuiteArtifactImpl {
-    val targets =
-      testSuiteModelBuilder.suite.targets.mapValues { mapEntry ->
-        val testSuiteTarget = mapEntry.value
-        TestSuiteTargetImpl(testSuiteTarget.name, testSuiteTarget.testTaskName, testSuiteTarget.targetDevices)
-      }
-    return TestSuiteArtifactImpl(
-      testInfo =
-        TestSuiteTestInfoImpl(
-          junitInfo = JUnitEngineInfoImpl(includedEngines = testSuiteModelBuilder.suite.junitEngineSpec.includeEngines),
-          targets = targets,
-        ),
-      compileTaskName = null,
-      assembleTaskName = null,
-      ideSetupTaskNames = emptySet(),
-      generatedSourceFolders = emptySet(),
-      classesFolders = emptySet(),
-      generatedClassPaths = emptyMap(),
-      bytecodeTransformations = emptyList(),
+  /**
+   * Returns the classes folders and generated class paths of a test suite source [component].
+   *
+   * The classes folders contain the Java compiler output ([InternalArtifactType.JAVAC]), the built-in Kotlin compiler output, the compiled
+   * R class jar of the tested variant when Android resources are enabled (the test suite source set is compiled against it), and the
+   * generated class paths returned by [addGeneratedClassPaths].
+   *
+   * Bytecode registered through the old variant API is excluded. Test suites have no old variant API object of their own:
+   * [ComponentCreationConfig.oldVariantApiLegacySupport] returns the tested variant's object, and that bytecode is not part of the test
+   * suite's compilation.
+   */
+  private fun getTestSuiteClassesFolders(component: ComponentCreationConfig): Pair<Set<File>, Map<String, File>> {
+    val classesFolders = mutableSetOf<File>()
+    component.artifacts.get(InternalArtifactType.JAVAC).orNull?.asFile?.let { classesFolders.add(it) }
+    component.getBuiltInKotlincOutput()?.orNull?.asFile?.let { classesFolders.add(it) }
+    component.androidResourcesCreationConfig?.compiledRClassArtifact?.orNull?.asFile?.let { classesFolders.add(it) }
+    val generatedClassPaths = addGeneratedClassPaths(component, classesFolders)
+    return classesFolders to generatedClassPaths
+  }
+
+  /**
+   * Returns the generated source folders of a test suite source [component].
+   *
+   * Included are the folders produced by the tasks registered for the test suite source set itself:
+   * - the generated Java and Kotlin source folders of the test suite source set,
+   * - the annotation processor output folder ([InternalArtifactType.AP_GENERATED_SOURCES]).
+   *
+   * Built-in KAPT generated sources are not queried: test suite creation configs do not support built-in KAPT and return null from
+   * [ComponentCreationConfig.getBuiltInKaptArtifact].
+   *
+   * BuildConfig, AIDL, RenderScript, and data binding sources, and sources registered through the legacy variant API, are excluded. Test
+   * suite creation configs delegate [ComponentCreationConfig.buildFeatures], [ComponentCreationConfig.buildConfigCreationConfig], and
+   * [ComponentCreationConfig.oldVariantApiLegacySupport] to the tested variant, but no suite-scoped tasks generate these sources, so the
+   * folders reachable through them belong to the tested variant and are not part of the test suite source set.
+   */
+  private fun getTestSuiteGeneratedSourceFolders(component: ComponentCreationConfig): Collection<File> {
+    val generatedSourceFolders = mutableListOf<File>()
+    generatedSourceFolders.addAll(variantSourcesForModel(component.sources.java, isGenerated = true))
+    generatedSourceFolders.addAll(variantSourcesForModel(component.sources.kotlin, isGenerated = true))
+    component.artifacts.get(InternalArtifactType.AP_GENERATED_SOURCES).orNull?.asFile?.let { generatedSourceFolders.add(it) }
+    return generatedSourceFolders
+  }
+
+  /**
+   * Creates the [TestSuiteHostArtifact] for a host jar [sourceContainer] of test suite [testSuiteName].
+   *
+   * [component] is the non-null [TestSuiteSourceContainer.creationConfig] of [sourceContainer]. The IDE setup task is the source generation
+   * task of the test suite source set.
+   */
+  private fun createTestSuiteHostArtifact(
+    testSuiteName: String,
+    sourceContainer: TestSuiteSourceContainer,
+    component: ComponentCreationConfig,
+  ): TestSuiteHostArtifact {
+    val taskContainer = component.taskContainer
+    val (classesFolders, generatedClassPaths) = getTestSuiteClassesFolders(component)
+    return TestSuiteHostArtifactImpl(
+      testSuiteName = testSuiteName,
+      sourceSetName = sourceContainer.source.name,
+      compileTaskName = taskContainer.compileTask.name,
+      assembleTaskName = taskContainer.assembleTask.name,
+      ideSetupTaskNames = setOf(taskContainer.sourceGenTask.name),
+      generatedSourceFolders = getTestSuiteGeneratedSourceFolders(component),
+      classesFolders = classesFolders,
+      generatedClassPaths = generatedClassPaths,
+      bytecodeTransformations = getBytecodeTransformations(component),
+    )
+  }
+
+  /**
+   * Creates the [TestSuiteDeviceArtifact] for a test APK [sourceContainer] of test suite [testSuiteName].
+   *
+   * [component] is the non-null [TestSuiteSourceContainer.creationConfig] of [sourceContainer]. The IDE setup task is the source generation
+   * task of the test suite source set. Signing information is only available when [component] is an [ApkCreationConfig].
+   */
+  private fun createTestSuiteDeviceArtifact(
+    testSuiteName: String,
+    sourceContainer: TestSuiteSourceContainer,
+    component: ComponentCreationConfig,
+  ): TestSuiteDeviceArtifact {
+    val taskContainer = component.taskContainer
+    val (classesFolders, generatedClassPaths) = getTestSuiteClassesFolders(component)
+    val signingConfig = (component as? ApkCreationConfig)?.signingConfig
+    return TestSuiteDeviceArtifactImpl(
+      testSuiteName = testSuiteName,
+      sourceSetName = sourceContainer.source.name,
+      compileTaskName = taskContainer.compileTask.name,
+      assembleTaskName = taskContainer.assembleTask.name,
+      ideSetupTaskNames = setOf(taskContainer.sourceGenTask.name),
+      generatedSourceFolders = getTestSuiteGeneratedSourceFolders(component),
+      classesFolders = classesFolders,
+      generatedClassPaths = generatedClassPaths,
+      bytecodeTransformations = getBytecodeTransformations(component),
+      applicationId = getApplicationId(component),
+      minSdkVersion = ApiVersionImpl(component.minSdk.apiLevel, component.minSdk.codename),
+      isSigned = signingConfig?.hasConfig() ?: false,
+      signingConfigName = signingConfig?.name,
+      assembleTaskOutputListingFile =
+        if (component.componentType.isApk) component.artifacts.get(InternalArtifactType.APK_IDE_REDIRECT_FILE).orNull?.asFile else null,
     )
   }
 

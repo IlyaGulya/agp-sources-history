@@ -17,6 +17,7 @@
 package com.android.build.gradle.internal.tasks
 
 import com.android.build.gradle.internal.component.ApkCreationConfig
+import com.android.build.gradle.internal.dexing.configureIsolatedR8
 import com.android.build.gradle.internal.publishing.AndroidArtifacts
 import com.android.build.gradle.internal.scope.InternalArtifactType
 import com.android.build.gradle.internal.services.R8D8ThreadPoolBuildService
@@ -91,6 +92,7 @@ abstract class GlobalSyntheticsMergeTask : NonIncrementalTask() {
         r8D8ThreadPoolBuildService.setDisallowChanges(
           R8D8ThreadPoolBuildService.RegistrationAction(task.project, creationConfig.services.projectOptions).execute()
         )
+        configureIsolatedR8(task.project, creationConfig.services)
       }
 
       task.globalSynthetics.from(

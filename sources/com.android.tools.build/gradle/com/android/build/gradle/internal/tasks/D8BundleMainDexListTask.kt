@@ -20,18 +20,23 @@ import com.android.build.api.artifact.MultipleArtifact
 import com.android.build.api.artifact.impl.InternalScopedArtifact
 import com.android.build.api.artifact.impl.InternalScopedArtifacts
 import com.android.build.gradle.internal.component.ApkCreationConfig
+import com.android.build.gradle.internal.dexing.IsolatedR8TaskInputs
+import com.android.build.gradle.internal.dexing.configureIsolatedR8
+import com.android.build.gradle.internal.dexing.createR8Tools
+import com.android.build.gradle.internal.dexing.withR8ClassLoader
+import com.android.build.gradle.internal.dexing.wrapIsolatedR8Failures
 import com.android.build.gradle.internal.errors.MessageReceiverImpl
 import com.android.build.gradle.internal.profile.ProfileAwareWorkAction
 import com.android.build.gradle.internal.publishing.AndroidArtifacts
 import com.android.build.gradle.internal.scope.InternalArtifactType
 import com.android.build.gradle.internal.scope.InternalMultipleArtifactType
+import com.android.build.gradle.internal.services.R8ClassloaderBuildService
 import com.android.build.gradle.internal.tasks.factory.VariantTaskCreationAction
 import com.android.build.gradle.internal.tasks.factory.features.DexingTaskCreationAction
 import com.android.build.gradle.internal.tasks.factory.features.DexingTaskCreationActionImpl
 import com.android.build.gradle.internal.utils.setDisallowChanges
 import com.android.build.gradle.options.SyncOptions
 import com.android.buildanalyzer.common.TaskCategory
-import com.android.builder.multidex.D8MainDexList
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.RegularFile
 import org.gradle.api.file.RegularFileProperty
@@ -52,7 +57,7 @@ import org.gradle.api.tasks.TaskProvider
 /** A task calculating the main dex list for bundle using D8. */
 @CacheableTask
 @BuildAnalyzer(primaryTaskCategory = TaskCategory.DEXING)
-abstract class D8BundleMainDexListTask : NonIncrementalTask() {
+abstract class D8BundleMainDexListTask : NonIncrementalTask(), IsolatedR8TaskInputs {
 
   @get:Input abstract val errorFormat: Property<SyncOptions.ErrorFormatMode>
 
@@ -83,6 +88,8 @@ abstract class D8BundleMainDexListTask : NonIncrementalTask() {
       params.userMultidexKeepFile.set(userMultidexKeepFile)
       params.output.set(output)
       params.errorFormat.set(errorFormat)
+      params.r8Classpath.from(r8Classpath)
+      params.r8ClassloaderBuildService.set(r8ClassloaderBuildService)
     }
   }
 
@@ -95,6 +102,8 @@ abstract class D8BundleMainDexListTask : NonIncrementalTask() {
       abstract val userMultidexKeepFile: RegularFileProperty
       abstract val output: RegularFileProperty
       abstract val errorFormat: Property<SyncOptions.ErrorFormatMode>
+      abstract val r8Classpath: ConfigurableFileCollection
+      abstract val r8ClassloaderBuildService: Property<R8ClassloaderBuildService>
     }
 
     override fun run() {
@@ -108,15 +117,20 @@ abstract class D8BundleMainDexListTask : NonIncrementalTask() {
 
       val mainDexClasses = mutableSetOf<String>()
 
-      mainDexClasses.addAll(
-        D8MainDexList.generate(
-          getPlatformRules(),
-          parameters.proguardRules.map { it.toPath() },
-          parameters.programDexFiles.map { it.toPath() },
-          libraryFiles.map { it.toPath() },
-          MessageReceiverImpl(parameters.errorFormat.get(), logger),
-        )
-      )
+      withR8ClassLoader(parameters.r8Classpath, parameters.r8ClassloaderBuildService) { r8ClassLoader ->
+        val r8Tools = createR8Tools(r8ClassLoader)
+        wrapIsolatedR8Failures {
+          mainDexClasses.addAll(
+            r8Tools.generateMainDexList(
+              getPlatformRules(),
+              parameters.proguardRules.map { it.toPath() },
+              parameters.programDexFiles.map { it.toPath() },
+              libraryFiles.map { it.toPath() },
+              MessageReceiverImpl(parameters.errorFormat.get(), logger),
+            )
+          )
+        }
+      }
 
       parameters.userMultidexKeepFile.orNull?.let { mainDexClasses.addAll(it.asFile.readLines()) }
 
@@ -178,6 +192,7 @@ abstract class D8BundleMainDexListTask : NonIncrementalTask() {
           AndroidArtifacts.ArtifactType.FEATURE_PUBLISHED_DEX,
         )
       )
+      task.configureIsolatedR8(task.project, creationConfig.services)
     }
   }
 }

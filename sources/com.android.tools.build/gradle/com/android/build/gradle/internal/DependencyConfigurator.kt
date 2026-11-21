@@ -56,8 +56,8 @@ import com.android.build.gradle.internal.dependency.MultiVariantProductFlavorRul
 import com.android.build.gradle.internal.dependency.PlatformAttrTransform
 import com.android.build.gradle.internal.dependency.RecalculateStackFramesTransform.Companion.registerGlobalRecalculateStackFramesTransform
 import com.android.build.gradle.internal.dependency.RecalculateStackFramesTransform.Companion.registerRecalculateStackFramesTransformForComponent
-import com.android.build.gradle.internal.dependency.ShrinkerVersion
 import com.android.build.gradle.internal.dependency.registerDexingOutputSplitTransform
+import com.android.build.gradle.internal.dexing.configureIsolatedR8
 import com.android.build.gradle.internal.dsl.BaseFlavor
 import com.android.build.gradle.internal.dsl.BuildType
 import com.android.build.gradle.internal.dsl.DefaultConfig
@@ -68,7 +68,7 @@ import com.android.build.gradle.internal.packaging.defaultMerges
 import com.android.build.gradle.internal.publishing.AarOrJarTypeToConsume
 import com.android.build.gradle.internal.publishing.AndroidArtifacts
 import com.android.build.gradle.internal.publishing.AndroidArtifacts.ArtifactType
-import com.android.build.gradle.internal.r8.isolatedR8Classpath
+import com.android.build.gradle.internal.r8.effectiveShrinkerVersion
 import com.android.build.gradle.internal.services.ProjectServices
 import com.android.build.gradle.internal.services.R8ClassloaderBuildService
 import com.android.build.gradle.internal.services.getBuildService
@@ -84,7 +84,6 @@ import com.android.build.gradle.internal.variant.VariantInputModel
 import com.android.build.gradle.options.BooleanOption
 import com.android.build.gradle.options.StringOption
 import com.android.build.gradle.options.SyncOptions
-import com.android.builder.dexing.R8Version
 import com.google.common.collect.Maps
 import java.lang.Boolean.FALSE
 import java.lang.Boolean.TRUE
@@ -193,7 +192,8 @@ class DependencyConfigurator(private val project: Project, private val projectSe
     )
 
     val namespacedSharedLibSupport = projectOptions[BooleanOption.CONSUME_DEPENDENCIES_AS_SHARED_LIBRARIES]
-    val sharedLibSupport = projectOptions[BooleanOption.SUPPORT_OEM_TOKEN_LIBRARIES]
+    val sharedLibSupport =
+      projectOptions[BooleanOption.ENABLE_SHARED_LIBRARIES] || projectOptions[BooleanOption.SUPPORT_OEM_TOKEN_LIBRARIES]
     val javaResOptimizations = projectOptions[BooleanOption.ENABLE_JAVA_RESOURCE_OPTIMIZATIONS]
 
     val libraryCategory = project.objects.named(Category::class.java, Category.LIBRARY)
@@ -530,7 +530,7 @@ class DependencyConfigurator(private val project: Project, private val projectSe
     if (allComponents.isNotEmpty()) {
       val bootClasspath = project.files(globalConfig.bootClasspath)
       val services = allComponents.first().services
-      val r8Classpath = isolatedR8Classpath(projectOptions, services.r8FromMaven)
+      val r8Classpath = services.r8FromMaven.r8Classpath
       val r8ClassloaderBuildService =
         getBuildService<R8ClassloaderBuildService, BuildServiceParameters.None>(projectServices.buildServiceRegistry)
       DexingRegistration.registerTransforms(
@@ -550,7 +550,7 @@ class DependencyConfigurator(private val project: Project, private val projectSe
         ),
       )
 
-      val d8Version = R8Version.getVersionString()
+      val d8Version = services.r8FromMaven.version
 
       allComponents
         .mapTo(linkedSetOf()) { it.minSdk.apiLevel }
@@ -562,8 +562,7 @@ class DependencyConfigurator(private val project: Project, private val projectSe
               parameters.d8Version.set(d8Version)
               parameters.desugarLibConfigFiles.setFrom(getDesugarLibConfigFiles(services))
               parameters.bootclasspath.from(bootClasspath)
-              r8Classpath?.let { parameters.r8Classpath.from(it) }
-              parameters.r8ClassloaderBuildService.set(r8ClassloaderBuildService)
+              parameters.configureIsolatedR8(r8Classpath, r8ClassloaderBuildService)
             }
             spec.from.attribute(ARTIFACT_TYPE_ATTRIBUTE, ArtifactTypeDefinition.JAR_TYPE)
             spec.from.attribute(ATTR_ENABLE_CORE_LIBRARY_DESUGARING, TRUE.toString())
@@ -578,8 +577,7 @@ class DependencyConfigurator(private val project: Project, private val projectSe
             spec.parameters { parameters ->
               parameters.minSdkVersion.set(minSdkVersion)
               parameters.d8Version.set(d8Version)
-              r8Classpath?.let { parameters.r8Classpath.from(it) }
-              parameters.r8ClassloaderBuildService.set(r8ClassloaderBuildService)
+              parameters.configureIsolatedR8(r8Classpath, r8ClassloaderBuildService)
             }
             spec.from.attribute(ARTIFACT_TYPE_ATTRIBUTE, ArtifactTypeDefinition.JAR_TYPE)
             spec.from.attribute(ATTR_ENABLE_CORE_LIBRARY_DESUGARING, FALSE.toString())
@@ -600,7 +598,7 @@ class DependencyConfigurator(private val project: Project, private val projectSe
         reg.from.attribute(ARTIFACT_TYPE_ATTRIBUTE, AndroidArtifacts.ArtifactType.UNFILTERED_PROGUARD_RULES.type)
         reg.to.attribute(ARTIFACT_TYPE_ATTRIBUTE, AndroidArtifacts.ArtifactType.FILTERED_PROGUARD_RULES.type)
         reg.parameters { params: FilterShrinkerRulesTransform.Parameters ->
-          params.shrinkerVersion.set(ShrinkerVersion.R8)
+          params.shrinkerVersion.set(effectiveShrinkerVersion(projectServices.r8FromMaven))
           params.projectName.set(project.name)
         }
       }
