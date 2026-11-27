@@ -31,6 +31,7 @@ import com.android.build.gradle.internal.SdkComponentsBuildService
 import com.android.build.gradle.internal.component.ComponentCreationConfig
 import com.android.build.gradle.internal.component.KmpCreationConfig
 import com.android.build.gradle.internal.component.VariantCreationConfig
+import com.android.build.gradle.internal.dependency.VariantDependencies
 import com.android.build.gradle.internal.publishing.AndroidArtifacts
 import com.android.build.gradle.internal.publishing.AndroidArtifacts.ArtifactScope
 import com.android.build.gradle.internal.publishing.AndroidArtifacts.ArtifactType
@@ -80,6 +81,7 @@ import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.SourceSet
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.work.DisableCachingByDefault
 import org.gradle.workers.WorkAction
@@ -201,7 +203,7 @@ abstract class AndroidLintTask : NonIncrementalTask() {
     if (lintMode.get() == LintMode.UPDATE_BASELINE) {
       // Warn and return early if no baseline file is specified.
       if (baselineFile == null) {
-        logger.warn(getUpdateBaselineWarning())
+        logger.warn(getUpdateBaselineWarning(android.get()))
         return
       }
       if (baselineFile.isFile) {
@@ -285,39 +287,6 @@ abstract class AndroidLintTask : NonIncrementalTask() {
           returnValueOutputFile = parameters.returnValueOutputFile.orNull?.asFile,
         )
     }
-  }
-
-  private fun getUpdateBaselineWarning(): String {
-    val example =
-      if (android.get()) {
-        """
-        ```
-        android {
-            lint {
-                baseline = file("lint-baseline.xml")
-            }
-        }
-        ```
-        """
-          .trimIndent()
-      } else {
-        """
-        ```
-        lint {
-            baseline = file("lint-baseline.xml")
-        }
-        ```
-        """
-          .trimIndent()
-      }
-    return """
-            No baseline file is specified, so no baseline file will be created.
-
-            Please specify a baseline file in the build.gradle file like so:
-
-            $example
-        """
-      .trimIndent()
   }
 
   @VisibleForTesting
@@ -683,7 +652,9 @@ abstract class AndroidLintTask : NonIncrementalTask() {
           (this is LocalLintReportCreationAction || this is AggregatedLintReportCreationAction)
       )
       if (autoFix) {
-        task.lintFixBuildService.set(getBuildService(creationConfig.services.buildServiceRegistry))
+        val service = getBuildService(creationConfig.services.buildServiceRegistry, LintFixBuildService::class.java)
+        task.lintFixBuildService.set(service)
+        task.usesService(service)
       }
       task.lintFixBuildService.disallowChanges()
       task.checkOnly.setDisallowChanges(creationConfig.services.provider { creationConfig.global.lintOptions.checkOnly })
@@ -1018,6 +989,9 @@ abstract class AndroidLintTask : NonIncrementalTask() {
   fun configureForStandalone(
     taskCreationServices: TaskCreationServices,
     javaPluginExtension: JavaPluginExtension,
+    kotlinExtensionWrapper: KotlinMultiplatformExtensionWrapper?,
+    jvmTargetNames: List<String>,
+    isPerComponentLintAnalysis: Boolean,
     customLintChecksConfig: FileCollection,
     lintOptions: Lint,
     partialResults: Provider<List<Directory>>,
@@ -1028,7 +1002,6 @@ abstract class AndroidLintTask : NonIncrementalTask() {
     uastReferenceKotlinCompileTaskName: String,
     fatalOnly: Boolean = false,
     autoFix: Boolean = false,
-    isKmp: Boolean = false,
   ) {
     this.initializeOutputTypesConvention()
     initializeGlobalInputs(taskCreationServices, isAndroid = false, lintMode, lintOptions, javaPluginExtension.targetCompatibility)
@@ -1038,7 +1011,9 @@ abstract class AndroidLintTask : NonIncrementalTask() {
     this.autoFix.setDisallowChanges(autoFix)
     this.lintMode.setDisallowChanges(lintMode)
     if (autoFix) {
-      this.lintFixBuildService.set(getBuildService(taskCreationServices.buildServiceRegistry))
+      val service = getBuildService(taskCreationServices.buildServiceRegistry, LintFixBuildService::class.java)
+      this.lintFixBuildService.set(service)
+      this.usesService(service)
     }
     this.lintFixBuildService.disallowChanges()
     this.checkOnly.setDisallowChanges(lintOptions.checkOnly)
@@ -1049,7 +1024,7 @@ abstract class AndroidLintTask : NonIncrementalTask() {
       javaPluginExtension,
       lintOptions,
       lintMode,
-      isKmp = isKmp,
+      isKmp = kotlinExtensionWrapper != null,
     )
     // Workaround for b/193244776 - Ensure the task runs if a baseline file is set and the file
     // doesn't exist, unless missingBaselineIsEmptyBaseline is true or the default baseline convention is used.
@@ -1068,6 +1043,39 @@ abstract class AndroidLintTask : NonIncrementalTask() {
     this.nestedComponentPartialResults.disallowChanges()
     unitTestLintModel?.let { this.nestedComponentLintModels.from(it) }
     this.nestedComponentLintModels.disallowChanges()
+    this.dynamicFeatureLintModels.disallowChanges()
+    // Wire the lint models and partial results of project dependencies, matching Android variants.
+    val projectOptions = taskCreationServices.projectOptions
+    val dependencyConfigurations =
+      if (kotlinExtensionWrapper == null) {
+        val mainSourceSet = javaPluginExtension.sourceSets.getByName(SourceSet.MAIN_SOURCE_SET_NAME)
+        listOf(
+          project.configurations.getByName(mainSourceSet.runtimeClasspathConfigurationName),
+          project.configurations.getByName(mainSourceSet.compileClasspathConfigurationName),
+        )
+      } else {
+        kotlinExtensionWrapper.findMainJvmDependencyConfigurations(project, jvmTargetNames)
+      }
+    fun addDependencyArtifacts(lintModelType: ArtifactType, partialResultsType: ArtifactType) {
+      for (configuration in dependencyConfigurations) {
+        mainDependencyLintModels.from(
+          VariantDependencies.getArtifactFileCollection(project, projectOptions, configuration, ArtifactScope.PROJECT, lintModelType)
+        )
+        dependencyPartialResults.from(
+          VariantDependencies.getArtifactFileCollection(project, projectOptions, configuration, ArtifactScope.PROJECT, partialResultsType)
+        )
+      }
+    }
+    if (fatalOnly) {
+      addDependencyArtifacts(ArtifactType.LINT_VITAL_LINT_MODEL, ArtifactType.LINT_VITAL_PARTIAL_RESULTS)
+    } else {
+      addDependencyArtifacts(ArtifactType.LINT_MODEL, ArtifactType.LINT_PARTIAL_RESULTS)
+      if (isPerComponentLintAnalysis) {
+        addDependencyArtifacts(ArtifactType.UNIT_TEST_LINT_MODEL, ArtifactType.UNIT_TEST_LINT_PARTIAL_RESULTS)
+      }
+    }
+    this.mainDependencyLintModels.disallowChanges()
+    this.dependencyPartialResults.disallowChanges()
     when {
       fatalOnly -> {
         // do nothing
@@ -1107,6 +1115,40 @@ abstract class AndroidLintTask : NonIncrementalTask() {
 
   companion object {
     private const val LINT_FIX_UP_TO_DATE_MESSAGE = "Lint fix task potentially modifies sources so cannot be up-to-date"
+
+    @VisibleForTesting
+    internal fun getUpdateBaselineWarning(android: Boolean): String {
+      val example =
+        if (android) {
+          """
+          ```
+          android {
+              lint {
+                  baseline = file("lint-baseline.xml")
+              }
+          }
+          ```
+          """
+            .trimIndent()
+        } else {
+          """
+          ```
+          lint {
+              baseline = file("lint-baseline.xml")
+          }
+          ```
+          """
+            .trimIndent()
+        }
+      val header =
+        """
+        No baseline file is specified, so no baseline file will be created.
+
+        Please specify a baseline file in the build.gradle file like so:
+        """
+          .trimIndent()
+      return "$header\n\n$example"
+    }
 
     /**
      * Return whether [newBaselineFile] has different content than [originalBaselineFileLines], ignoring changes to the attributes of the
