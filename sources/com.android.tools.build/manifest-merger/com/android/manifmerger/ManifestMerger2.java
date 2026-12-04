@@ -29,6 +29,8 @@ import com.android.AndroidXConstants;
 import com.android.SdkConstants;
 import com.android.annotations.concurrency.Immutable;
 import com.android.ide.common.blame.SourceFile;
+import com.android.ide.common.blame.SourceFilePosition;
+import com.android.ide.common.blame.SourcePosition;
 import com.android.ide.common.xml.XmlFormatPreferences;
 import com.android.ide.common.xml.XmlFormatStyle;
 import com.android.ide.common.xml.XmlPrettyPrinter;
@@ -57,6 +59,8 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
+import org.xml.sax.SAXException;
+import org.xml.sax.SAXParseException;
 
 import java.io.BufferedInputStream;
 import java.io.File;
@@ -68,15 +72,17 @@ import java.io.InputStream;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-/**
- * merges android manifest files, idempotent.
- */
+import javax.xml.parsers.ParserConfigurationException;
+
+/** merges android manifest files, idempotent. */
 @Immutable
 public class ManifestMerger2 {
 
@@ -320,12 +326,23 @@ public class ManifestMerger2 {
         for (File inputFile : mFlavorsAndBuildTypeFiles) {
             mProcessCancellationChecker.check();
             mLogger.verbose("Merging flavors and build manifest %s \n", inputFile.getPath());
-            LoadedManifestInfo overlayDocument =
-                    load(
-                            new ManifestInfo(null, inputFile, XmlDocument.Type.OVERLAY),
-                            selectors,
-                            mergingReportBuilder,
-                            mNamespace);
+            LoadedManifestInfo overlayDocument;
+            try {
+                overlayDocument =
+                        load(
+                                new ManifestInfo(null, inputFile, XmlDocument.Type.OVERLAY),
+                                selectors,
+                                mergingReportBuilder,
+                                mNamespace);
+            } catch (MergeFailureException e) {
+                if (mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)
+                        && isXmlLoadException(e.getCause())) {
+                    recordXmlParseError(
+                            mergingReportBuilder, new SourceFile(inputFile), e.getCause());
+                    continue;
+                }
+                throw e;
+            }
 
             if (!mFeatureName.isEmpty()) {
                 overlayDocument =
@@ -426,6 +443,9 @@ public class ManifestMerger2 {
         }
         for (LoadedManifestInfo libraryDocument : loadedLibraryDocuments) {
             mLogger.verbose("Merging library manifest " + libraryDocument.getLocation());
+            if (!mOptionalFeatures.contains(Invoker.Feature.ALLOW_INSTRUMENTATION_FROM_LIBRARIES)) {
+                ignoreLibraryInstrumentationElements(libraryDocument, mergingReportBuilder);
+            }
             newMergedDocument = merge(xmlDocumentOptional, libraryDocument, mergingReportBuilder);
             if (!newMergedDocument.isPresent()
                     && !mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)) {
@@ -440,10 +460,15 @@ public class ManifestMerger2 {
         // elements, perform placeholder substitution and system properties injection.
 
         if (mMergeType == MergeType.APPLICATION) {
-            Map<String, NavigationXmlDocument> loadedNavigationMap = createNavigationMap();
+            Set<String> erroredNavigationIds = new HashSet<>();
+            Map<String, NavigationXmlDocument> loadedNavigationMap =
+                    createNavigationMap(mergingReportBuilder, erroredNavigationIds);
             xmlDocumentOptional =
                     NavGraphExpander.INSTANCE.expandNavGraphs(
-                            xmlDocumentOptional, loadedNavigationMap, mergingReportBuilder);
+                            xmlDocumentOptional,
+                            loadedNavigationMap,
+                            mergingReportBuilder,
+                            erroredNavigationIds);
         }
 
         if (mergingReportBuilder.hasErrors()
@@ -588,11 +613,16 @@ public class ManifestMerger2 {
         return mergingReport;
     }
 
-    private Map<String, NavigationXmlDocument> createNavigationMap() throws MergeFailureException {
+    private Map<String, NavigationXmlDocument> createNavigationMap(
+            @NotNull MergingReport.Builder mergingReportBuilder,
+            @NotNull Set<String> erroredNavigationIds)
+            throws MergeFailureException {
         Map<String, NavigationXmlDocument> loadedNavigationMap = new HashMap<>();
         for (File navigationFile : mNavigationFiles) {
+            mProcessCancellationChecker.check();
             String navigationId = navigationFile.getName().replaceAll("\\.xml$", "");
-            if (loadedNavigationMap.get(navigationId) != null) {
+            if (loadedNavigationMap.get(navigationId) != null
+                    || erroredNavigationIds.contains(navigationId)) {
                 continue;
             }
             try (InputStream inputStream = mFileStreamProvider.getInputStream(navigationFile)) {
@@ -601,6 +631,13 @@ public class ManifestMerger2 {
                         NavigationXmlLoader.INSTANCE.load(
                                 navigationId, navigationFile, inputStream));
             } catch (Exception e) {
+                if (mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)
+                        && isXmlLoadException(e)) {
+                    recordXmlParseError(
+                            mergingReportBuilder, new SourceFile(navigationFile, navigationId), e);
+                    erroredNavigationIds.add(navigationId);
+                    continue;
+                }
                 throw new MergeFailureException(e);
             }
         }
@@ -612,7 +649,8 @@ public class ManifestMerger2 {
                         gson.fromJson(jsonText, NavigationXmlDocumentData[].class);
                 for (NavigationXmlDocumentData navData : navDatas) {
                     String navigationId = navData.getName();
-                    if (loadedNavigationMap.get(navigationId) != null) {
+                    if (loadedNavigationMap.get(navigationId) != null
+                            || erroredNavigationIds.contains(navigationId)) {
                         mLogger.info(
                                 "Navigation file %s from %s is ignored (skipped).",
                                 navigationId, navigationJson);
@@ -1105,8 +1143,7 @@ public class ManifestMerger2 {
 
         File xmlFile = manifestInfo.mLocation;
         XmlDocument xmlDocument;
-        try {
-            InputStream inputStream = mFileStreamProvider.getInputStream(xmlFile);
+        try (InputStream inputStream = mFileStreamProvider.getInputStream(xmlFile)) {
             xmlDocument =
                     XmlLoader.load(
                             selectors,
@@ -1284,19 +1321,28 @@ public class ManifestMerger2 {
                                     mModel,
                                     mergingReportBuilder);
                 } else {
-                    libraryDocument =
-                            XmlLoader.load(
-                                    selectors,
-                                    mSystemPropertyResolver,
-                                    manifestInfo.mName,
-                                    xmlFile,
-                                    mFileStreamProvider.getInputStream(xmlFile),
-                                    XmlDocument.Type.LIBRARY,
-                                    null, /* namespace */
-                                    mModel,
-                                    mergingReportBuilder);
+                    try (InputStream inputStream = mFileStreamProvider.getInputStream(xmlFile)) {
+                        libraryDocument =
+                                XmlLoader.load(
+                                        selectors,
+                                        mSystemPropertyResolver,
+                                        manifestInfo.mName,
+                                        xmlFile,
+                                        inputStream,
+                                        XmlDocument.Type.LIBRARY,
+                                        null, /* namespace */
+                                        mModel,
+                                        mergingReportBuilder);
+                    }
                 }
             } catch (Exception e) {
+                if (mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)
+                        && isXmlLoadException(e)) {
+                    recordXmlParseError(
+                            mergingReportBuilder, new SourceFile(xmlFile, manifestInfo.mName), e);
+                    mProcessCancellationChecker.check();
+                    continue;
+                }
                 throw new MergeFailureException(e);
             }
             // extract the package name...
@@ -1331,6 +1377,40 @@ public class ManifestMerger2 {
         }
 
         return loadedLibraryDocuments.build();
+    }
+
+    private static boolean isXmlLoadException(@Nullable Throwable throwable) {
+        return throwable instanceof IOException
+                || throwable instanceof SAXException
+                || throwable instanceof ParserConfigurationException;
+    }
+
+    private static void recordXmlParseError(
+            @NotNull MergingReport.Builder reportBuilder,
+            @NotNull SourceFile sourceFile,
+            @NotNull Throwable error) {
+        SourcePosition position = SourcePosition.UNKNOWN;
+        if (error instanceof SAXParseException) {
+            SAXParseException saxParseException = (SAXParseException) error;
+            int line = saxParseException.getLineNumber();
+            int column = saxParseException.getColumnNumber();
+            if (line > 0) {
+                // SAXParseException uses 1-based line and column numbers; SourcePosition is
+                // 0-based. If the column is unknown, fall back to the start of the line rather
+                // than -1, since some consumers (e.g. file links in Studio's Merged Manifest
+                // view) can't handle a negative column.
+                position = new SourcePosition(line - 1, column > 0 ? column - 1 : 0, -1);
+            }
+        }
+        String detail = error.getMessage();
+        String message =
+                !Strings.isNullOrEmpty(detail)
+                        ? "Error parsing " + sourceFile.print(true) + ": " + detail
+                        : "Error parsing " + sourceFile.print(true);
+        reportBuilder.addMessage(
+                new SourceFilePosition(sourceFile, position),
+                MergingReport.Record.Severity.ERROR,
+                message);
     }
 
     /**
@@ -1608,6 +1688,56 @@ public class ManifestMerger2 {
     }
 
     /**
+     * Marks a {@link XmlDocument.Type#LIBRARY} manifest so its {@code <instrumentation>} elements
+     * are ignored during merge without mutating its underlying DOM (which may be a cached {@link
+     * Document} from {@link ManifestDocumentProvider}), and records a warning naming the library.
+     */
+    private static void ignoreLibraryInstrumentationElements(
+            @NotNull LoadedManifestInfo libraryDocument,
+            @NotNull MergingReport.Builder mergingReportBuilder) {
+        XmlDocument xmlDocument = libraryDocument.getXmlDocument();
+        ImmutableList.Builder<XmlElement> instrumentationBuilder = ImmutableList.builder();
+        collectNodesByType(
+                xmlDocument.getRootNode(),
+                ManifestModel.NodeTypes.INSTRUMENTATION,
+                instrumentationBuilder);
+        ImmutableList<XmlElement> instrumentationElements = instrumentationBuilder.build();
+        xmlDocument.setIgnoreLibraryInstrumentation(true);
+        if (instrumentationElements.isEmpty()) {
+            return;
+        }
+        String libraryName =
+                !Strings.isNullOrEmpty(libraryDocument.getName())
+                        ? libraryDocument.getName()
+                        : libraryDocument.getLocation().getName();
+        for (XmlElement instrumentationElement : instrumentationElements) {
+            mergingReportBuilder
+                    .getActionRecorder()
+                    .recordNodeAction(instrumentationElement, Actions.ActionType.REJECTED);
+            mergingReportBuilder.addMessage(
+                    instrumentationElement,
+                    MergingReport.Record.Severity.WARNING,
+                    String.format(
+                            "Element <instrumentation> from library %1$s is ignored because"
+                                    + " libraries cannot declare <instrumentation>.",
+                            libraryName));
+        }
+    }
+
+    private static void collectNodesByType(
+            @NotNull XmlElement element,
+            @NotNull ManifestModel.NodeTypes type,
+            @NotNull ImmutableList.Builder<XmlElement> result) {
+        for (XmlElement child : element.getMergeableElements()) {
+            if (child.isA(type)) {
+                result.add(child);
+            } else {
+                collectNodesByType(child, type, result);
+            }
+        }
+    }
+
+    /**
      * This class will hold all invocation parameters for the manifest merging tool.
      *
      * <p>There are broadly three types of input to the merging tool :
@@ -1867,10 +1997,20 @@ public class ManifestMerger2 {
              * manifest triggering false warnings.
              */
             DISABLE_REPLACE_WARNING,
+
+            /**
+             * Allows {@code <instrumentation>} elements declared in {@link
+             * XmlDocument.Type#LIBRARY} manifests to be merged. By default, library {@code
+             * <instrumentation>} elements are dropped with a warning. Used by {@code
+             * ProcessTestManifest}'s intermediate merge where the AGP-generated test manifest is
+             * passed as a library input.
+             */
+            ALLOW_INSTRUMENTATION_FROM_LIBRARIES,
         }
 
         /**
          * Creates a new builder with the mandatory main manifest file.
+         *
          * @param mainManifestFile application main manifest file.
          * @param logger the logger interface to use.
          */

@@ -29,6 +29,7 @@ import com.android.build.api.artifact.impl.InternalScopedArtifacts
 import com.android.build.api.dsl.Device
 import com.android.build.api.dsl.DeviceGroup
 import com.android.build.api.instrumentation.FramesComputationMode
+import com.android.build.api.variant.InternalLibrarySources
 import com.android.build.api.variant.Packaging
 import com.android.build.api.variant.ScopedArtifacts
 import com.android.build.api.variant.impl.FlatSourceDirectoriesImpl
@@ -1850,16 +1851,38 @@ abstract class TaskManager(@JvmField protected val project: Project, @JvmField p
         if (creationConfig.componentType.isAar) {
           task.dependsOn(PrepareLintJarForPublish.NAME)
         }
-        listOfNotNull(creationConfig.sources.res, creationConfig.sources.java, creationConfig.sources.kotlin).forEach { code ->
-          code.forAllSources { directoryEntry ->
-            if (directoryEntry.isUserAdded && directoryEntry.isGenerated) {
-              directoryEntry.makeDependentOf(task)
+        (listOfNotNull(
+            creationConfig.sources.res,
+            creationConfig.sources.java,
+            creationConfig.sources.kotlin,
+            creationConfig.sources.assets,
+            creationConfig.sources.resources,
+            creationConfig.sources.jniLibs,
+            creationConfig.sources.baselineProfiles,
+            creationConfig.sources.keepRules,
+            (creationConfig.sources as? InternalLibrarySources)?.aarKeepRules,
+            if (creationConfig.buildFeatures.aidl) creationConfig.sources.aidl else null,
+            if (creationConfig.buildFeatures.renderScript) creationConfig.sources.renderscript else null,
+            if (creationConfig.buildFeatures.shaders) creationConfig.sources.shaders else null,
+            if (creationConfig.buildFeatures.mlModelBinding) creationConfig.sources.mlModels else null,
+          ) + creationConfig.sources.extraSources)
+          .forEach { code ->
+            code.forAllSources { directoryEntry ->
+              if (directoryEntry.isUserAdded && directoryEntry.isGenerated) {
+                directoryEntry.makeDependentOf(task)
+              }
             }
+          }
+      }
+    creationConfig.taskContainer.resourceGenTask = taskFactory.register(ValidateResourcesTask.CreateAction(creationConfig))
+    creationConfig.taskContainer.assetGenTask =
+      taskFactory.register(creationConfig.computeTaskNameInternal("generate", "Assets")) { task: Task ->
+        creationConfig.sources.assets?.forAllSources { directoryEntry ->
+          if (directoryEntry.isUserAdded && directoryEntry.isGenerated) {
+            directoryEntry.makeDependentOf(task)
           }
         }
       }
-    creationConfig.taskContainer.resourceGenTask = taskFactory.register(ValidateResourcesTask.CreateAction(creationConfig))
-    creationConfig.taskContainer.assetGenTask = taskFactory.register(creationConfig.computeTaskNameInternal("generate", "Assets"))
     // Create anchor task for creating instrumentation test coverage reports
     if (creationConfig is VariantCreationConfig && creationConfig.requiresJacocoTransformation) {
       creationConfig.taskContainer.coverageReportTask =

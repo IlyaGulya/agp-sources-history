@@ -44,6 +44,10 @@ class ReportAggregator {
     val testPackagePrefix = testPackageId?.replace('.', '/')?.let { if (it.endsWith('/')) it else "$it/" }
     val internalExclusions = exclusions.map { it.replace('.', '/') }.toSet()
 
+    // The lines of the methods of each class, which the class counts once each, as the build-time report does, even when the metadata
+    // lists the class more than once.
+    val classLines = mutableMapOf<String, MutableMap<Int, LineStats>>()
+
     // Step 1: Initial population from Classes
     for (classMeta in data.metadata.classesList) {
       val smapResolver = SmapResolver(classMeta.smap)
@@ -98,19 +102,27 @@ class ReportAggregator {
       val pkg = report.packages.getOrPut(pkgName) { PackageModel(pkgName) }
       val cls = pkg.classes.getOrPut(className) { ClassModel(className, sourceFilename) }
       val srcFile = pkg.sourceFiles.getOrPut(sourceFilename) { SourceFileModel(sourceFilename) }
+      val linesOfClass = classLines.getOrPut(className) { mutableMapOf() }
 
       for (methodMeta in classMeta.methodsList) {
         if (isGenerated(generatedCode, className, ownerClassName, methodMeta.name, methodMeta.signature)) {
           continue
         }
 
-        // Determine method start line
+        // The method starts at its first line in its own source file. Lines that the SMAP resolves to another file are inlined code, which
+        // the report leaves out below.
         val methodStartLine =
-          methodMeta.blocksList.flatMap { it.linesList }.map { smapResolver.resolve(it.lineNumber, sourceFilename).first }.minOrNull() ?: 0
+          methodMeta.blocksList
+            .flatMap { it.linesList }
+            .map { smapResolver.resolve(it.lineNumber, sourceFilename) }
+            .filter { (_, file) -> file == sourceFilename }
+            .minOfOrNull { (line, _) -> line } ?: 0
 
         val method = MethodModel(methodMeta.name, methodMeta.signature, methodStartLine)
 
-        val methodLinesTouched = mutableSetOf<Int>()
+        // The instructions of the method on each of its lines. As in the build-time report, a line of the method is covered when the
+        // method's own instructions there ran, whatever other methods have on it.
+        val methodLines = mutableMapOf<Int, LineStats>()
         var methodHit = false
 
         for (blockMeta in methodMeta.blocksList) {
@@ -133,6 +145,7 @@ class ReportAggregator {
           // Generic Inline Function Filter:
           // If the branch belongs to an external inlined file, we strip it from our local report.
           // Also, strip compiler-generated coroutine state machine branches on the suspend method declaration line.
+          // Keep in sync with Instrumenter::IsSuspendFunctionOrLambda in the coverage agent, which keeps the first line of these methods.
           val isSuspendFunction = methodMeta.signature.endsWith("Lkotlin/coroutines/Continuation;)Ljava/lang/Object;")
           val isSuspendLambda =
             methodMeta.name == "invokeSuspend" &&
@@ -194,7 +207,8 @@ class ReportAggregator {
 
             val instrs = lineMeta.instructionCount.toInt()
 
-            methodLinesTouched.add(trueLine)
+            val methodLine = methodLines.getOrPut(trueLine) { LineStats() }
+            if (isHit) methodLine.ci += instrs else methodLine.mi += instrs
 
             // Update Method Instructions
             if (isHit) method.instructions.covered += instrs else method.instructions.missed += instrs
@@ -212,11 +226,11 @@ class ReportAggregator {
         }
 
         // Update Method Line Counters
-        for (lineNr in methodLinesTouched) {
-          val lineStats = srcFile.lineMap[lineNr]
-          if (lineStats != null) {
-            if (lineStats.ci > 0) method.lines.covered++ else method.lines.missed++
-          }
+        for ((lineNr, line) in methodLines) {
+          if (line.ci > 0) method.lines.covered++ else method.lines.missed++
+          val classLine = linesOfClass.getOrPut(lineNr) { LineStats() }
+          classLine.ci += line.ci
+          classLine.mi += line.mi
         }
 
         // Aggregate Method -> Class
@@ -232,7 +246,6 @@ class ReportAggregator {
 
         cls.instructions.add(method.instructions)
         cls.branches.add(method.branches)
-        cls.lines.add(method.lines)
       }
       // A class without methods, for example one whose methods were all filtered out, doesn't count as a class.
       if (cls.methods.isNotEmpty()) {
@@ -254,8 +267,11 @@ class ReportAggregator {
         }
       }
 
-      // 2. Aggregate method/class counts from classes into their respective source files.
+      // 2. Count the lines of each class, and aggregate method/class counts from classes into their respective source files.
       for (cls in pkg.classes.values) {
+        for (line in classLines[cls.name].orEmpty().values) {
+          if (line.ci > 0) cls.lines.covered++ else cls.lines.missed++
+        }
         val srcFile = pkg.sourceFiles[cls.sourceFilename]!!
         srcFile.methodsCounter.add(cls.methodsCounter)
         srcFile.classesCounter.add(cls.classesCounter)
