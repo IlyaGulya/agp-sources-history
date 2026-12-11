@@ -49,13 +49,13 @@ import com.android.utils.GrabProcessOutput
 import com.android.utils.GrabProcessOutput.IProcessOutput
 import com.android.utils.ILogger
 import com.android.utils.PathUtils
+import com.android.utils.writeKeyValueFile
 import com.google.common.annotations.VisibleForTesting
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.nio.charset.Charset
@@ -1558,30 +1558,22 @@ private constructor(
 
 /**
  * Writes a .ini file from a set of properties, using UTF-8 encoding. The keys are sorted. The file should be read back later by
- * [.parseIniFile].
+ * [.parseIniFile]. The file is written to a temporary sibling file and atomically moved into place so concurrent readers never observe a
+ * truncated or partially written file.
  *
  * @param iniFile The file to generate.
  * @param values The properties to place in the ini file. If a value is null, the key will be omitted.
  * @param addEncoding When true, add a property [ConfigKey.ENCODING] indicating the encoding used to write the file.
- * @throws IOException if [FileWriter] fails to open, write or close the file.
+ * @throws IOException if writing or moving the file fails.
  */
 @Throws(IOException::class)
 internal fun writeIniFile(iniFile: Path, values: Map<String, String?>, addEncoding: Boolean) {
-  val charset = StandardCharsets.UTF_8
-  OutputStreamWriter(Files.newOutputStream(iniFile), charset).use { writer ->
-    val finalValues =
-      if (addEncoding) {
-        // Write down the charset we're using in case we want to use it later.
-        values + (ConfigKey.ENCODING to charset.name())
-      } else {
-        values
-      }
-
-    for (key in finalValues.keys.sorted()) {
-      val value = finalValues[key]
-      if (value != null) {
-        writer.write("$key=$value\n")
-      }
+  val finalValues =
+    if (addEncoding) {
+      // Write down the charset we're using in case we want to use it later.
+      values + (ConfigKey.ENCODING to StandardCharsets.UTF_8.name())
+    } else {
+      values
     }
-  }
+  writeKeyValueFile(iniFile, finalValues)
 }

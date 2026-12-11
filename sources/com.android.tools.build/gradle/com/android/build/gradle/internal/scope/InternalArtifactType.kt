@@ -196,6 +196,13 @@ sealed class InternalArtifactType<T : FileSystemLocation>(
   // The jacoco code coverage from the managed device instrumentation test tasks.
   object MANAGED_DEVICE_CODE_COVERAGE : InternalArtifactType<Directory>(DIRECTORY, Category.OUTPUTS)
 
+  // The class files that the code coverage reports of a variant cover: those of the directories of its final project classes. Published
+  // for the consumers that compute code coverage from the coverage data of the test tasks (see TestSuitePublishing.kt).
+  object COVERAGE_CLASSES : InternalArtifactType<Directory>(DIRECTORY)
+
+  // The module, variant and source directories of a variant, published with COVERAGE_CLASSES.
+  object COVERAGE_METADATA : InternalArtifactType<RegularFile>(FILE)
+
   // The variant specific jacoco code coverage data collected from unit tests, instrumentation tests
   // and test suites
   object VARIANT_CODE_COVERAGE_DATA : InternalArtifactType<Directory>(DIRECTORY, Category.INTERMEDIATES), Replaceable
@@ -337,7 +344,13 @@ sealed class InternalArtifactType<T : FileSystemLocation>(
 
   object LEGACY_MULTIDEX_MAIN_DEX_LIST : InternalArtifactType<RegularFile>(FILE), Replaceable
 
-  // The R class jar generated from R.txt for application and tests
+  /**
+   * The R class jar generated from R.txt for application and tests.
+   *
+   * This file might not exist on disk for base or dynamic-feature components whose merged manifest sets `android:hasCode="false"`. Consume
+   * via [com.android.build.api.artifact.ScopedArtifact.CLASSES] or `@InputFiles`/`@Classpath` and tolerate absence (`isFile`), rather than
+   * `@InputFile`.
+   */
   object COMPILE_AND_RUNTIME_R_CLASS_JAR : InternalArtifactType<RegularFile>(FILE), Replaceable
 
   // Information needed to resolve included navigation graphs into intent filters
@@ -746,9 +759,6 @@ sealed class InternalArtifactType<T : FileSystemLocation>(
 
   /** Metadata file included in the app bundle as output from D8 */
   object D8_METADATA : InternalArtifactType<RegularFile>(FILE)
-
-  /** Metadata file included in the app bundle as output from R8 */
-  object R8_METADATA : InternalArtifactType<RegularFile>(FILE)
 
   object R8_MAPPING_CONFIGURATION_ANALYZER_DATA : InternalArtifactType<RegularFile>(FILE, Category.OUTPUTS, "mapping", "configanalyzer.pb")
 

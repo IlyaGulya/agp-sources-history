@@ -28,8 +28,10 @@ import com.android.build.gradle.internal.component.ApkCreationConfig
 import com.android.build.gradle.internal.component.ComponentCreationConfig
 import com.android.build.gradle.internal.component.TestComponentCreationConfig
 import com.android.build.gradle.internal.component.TestSuiteCreationConfig
+import com.android.build.gradle.internal.component.TestSuiteTargetCreationConfig
 import com.android.build.gradle.internal.coverage.CoverageClassListTask
 import com.android.build.gradle.internal.coverage.JacocoOptions
+import com.android.build.gradle.internal.dsl.ScreenshotAgpTestSuiteImpl.Companion.SCREENSHOT_TEST_ENGINE_ID
 import com.android.build.gradle.internal.res.LinkApplicationAndroidResourcesTask
 import com.android.build.gradle.internal.scope.InternalArtifactType
 import com.android.build.gradle.internal.tasks.AndroidTestDiscoveryTask
@@ -64,14 +66,15 @@ class TestSuiteTaskManager(project: Project, globalConfig: GlobalTaskCreationCon
   ): TaskProvider<out Task> {
     val apkCreationConfig = sourceContainer.creationConfig as ApkCreationConfig
 
+    val deviceCoverageEnabled = testSuite.codeCoverageEnabled && testSuite.testedVariant.debuggable
     // Like the androidTest APK, a suite's test APK carries the on-device coverage agent, which the test engine attaches from it.
-    // Only suites that collect coverage need it.
-    if (testSuite.codeCoverageEnabled) {
+    // Only suites that collect coverage on a debuggable variant need it.
+    if (deviceCoverageEnabled) {
       handleJacocoDependencies(apkCreationConfig)
       handleOnTheFlyCoverageDependencies(apkCreationConfig)
     }
     // The suite's test task passes the list to the test engine, for the coverage agent to instrument the classes that the report covers.
-    if (CoverageClassListTask.isEnabled(apkCreationConfig.services, testSuite.codeCoverageEnabled)) {
+    if (CoverageClassListTask.isEnabled(apkCreationConfig.services, deviceCoverageEnabled)) {
       taskFactory.register(
         CoverageClassListTask.CreationAction(
           apkCreationConfig,
@@ -225,6 +228,9 @@ class TestSuiteTaskManager(project: Project, globalConfig: GlobalTaskCreationCon
   fun createTasks(creationConfig: TestSuiteCreationConfig) {
     val isHostSuite = creationConfig.sourceContainers.any { it.source is TestSuiteSourceSet.HostJar }
     val collectsHostCoverage = isHostSuite && creationConfig.codeCoverageEnabled
+    // The screenshot test engine renders Compose previews with rewritten copies of the tested classes, so the coverage report needs the
+    // classes that the JaCoCo agent instrumented (see TestSuiteTestTask.configureCoverageOfRenderedPreviews).
+    val rendersPreviews = SCREENSHOT_TEST_ENGINE_ID in creationConfig.junitEngineSpec.includeEngines
     if (collectsHostCoverage) {
       if (!project.plugins.hasPlugin(JacocoPlugin::class.java)) {
         project.pluginManager.apply(JacocoPlugin::class.java)
@@ -253,6 +259,9 @@ class TestSuiteTaskManager(project: Project, globalConfig: GlobalTaskCreationCon
       creationConfig.targets.values
         .filter { it.enabled }
         .associateWith { creationConfig.global.androidTestOptions.managedDevices.resolveTargetDevices(it.targetDevices) }
+    // The "test" task of each target, which runs after the "update" task of the same target when both run: the update task writes the
+    // reference data that the test task reads.
+    val testTasksByTarget = mutableMapOf<TestSuiteTargetCreationConfig, TaskProvider<out Task>>()
     tasks.forEach { (verb, isUpdate) ->
       managedDevicesByTarget.forEach { (target, targetManagedDevices) ->
         val taskName =
@@ -265,8 +274,25 @@ class TestSuiteTaskManager(project: Project, globalConfig: GlobalTaskCreationCon
           taskFactory.register(
             TestSuiteTestTask.CreationAction(creationConfig, target, taskName, targetManagedDevices, connectedCheckSerials, isUpdate)
           )
+        if (isUpdate) {
+          testTasksByTarget[target]?.configure { testTask ->
+            // Ordering only (not dependsOn): satisfies Gradle's implicit dependency check when both update and test run in the same build.
+            @Suppress("GradlePerformance") testTask.mustRunAfter(testSuiteTestTask)
+          }
+        } else {
+          testTasksByTarget[target] = testSuiteTestTask
+        }
         // Only the test tasks of a host suite with code coverage run with the JaCoCo agent: the update tasks collect no coverage.
         TestSuiteTestTask.configureJacocoAgent(project, testSuiteTestTask, collectsHostCoverage = collectsHostCoverage && !isUpdate)
+        if (collectsHostCoverage && !isUpdate && rendersPreviews) {
+          TestSuiteTestTask.configureCoverageOfRenderedPreviews(
+            project,
+            testSuiteTestTask,
+            project.layout.buildDirectory.dir(
+              "$TEST_SUITE_COVERAGE_CLASS_DUMP_DIR/${creationConfig.name}/${creationConfig.testedVariant.name}/${target.name}"
+            ),
+          )
+        }
         val context =
           object : TestTaskContext {
             override val targetName: String
@@ -307,3 +333,5 @@ class TestSuiteTaskManager(project: Project, globalConfig: GlobalTaskCreationCon
     taskFactory.register(CompileNavigationXmlTask.CreationAction(creationConfig))
   }
 }
+
+private const val TEST_SUITE_COVERAGE_CLASS_DUMP_DIR = "intermediates/test_suite_coverage_class_dump"
