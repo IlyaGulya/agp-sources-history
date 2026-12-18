@@ -108,14 +108,14 @@ fun configureAndroidTestEngine(
   val emulatorControl = globalConfig.androidTestOptions.emulatorControl
   val projectOptions = creationConfig.services.projectOptions
   val emulatorControlEnabled = emulatorControl.enable && projectOptions.get(BooleanOption.ENABLE_EMULATOR_CONTROL)
-  task.engineInputProperties.put("android-test.emulator-control-enabled", emulatorControlEnabled.toString())
+  task.engineInputProperties.put(EMULATOR_CONTROL_ENABLED_KEY, emulatorControlEnabled.toString())
 
   task.engineInputProperties.put(
     USE_TEST_STORAGE_SERVICE_KEY,
     testData.instrumentationRunnerArguments.map { it.getOrDefault("useTestStorageService", "false") },
   )
   task.engineInputProperties.put(TEST_COVERAGE_ENABLED_KEY, testData.testCoverageEnabled.map { it.toString() })
-  task.engineInputProperties.put("android-test.instrument-in-pcc", testData.privateComputeCoreInstrumentation.map { it.toString() })
+  task.engineInputProperties.put(INSTRUMENT_IN_PCC_KEY, testData.privateComputeCoreInstrumentation.map { it.toString() })
   task.engineInputProperties.put(
     COVERAGE_FILE_ON_DEVICE_KEY,
     testData.instrumentationRunnerArguments.map { it.getOrDefault("coverageFile", "") },
@@ -145,12 +145,12 @@ fun configureAndroidTestEngine(
     task.project.providers.gradleProperty(LegacyReportingTestSuiteTestTask.ENABLE_UTP_REPORTING_PROPERTY).orNull?.toBoolean() ?: false
   )
   task.engineInputProperties.put(
-    "android-test.listener.stream-base64-encoded-result",
+    STREAM_BASE64_ENCODED_RESULT_KEY,
     task.legacyTestReportingRedirectionEnabled.map { it.toString() },
   )
 
   task.engineInputProperties.put(
-    "android-test.additional-test-output-dir-on-device",
+    ADDITIONAL_TEST_OUTPUT_DIR_ON_DEVICE_KEY,
     testData.instrumentationRunnerArguments.map { it.getOrDefault("additionalTestOutputDir", "") },
   )
 

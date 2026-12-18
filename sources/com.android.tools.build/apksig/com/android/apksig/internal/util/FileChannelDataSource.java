@@ -16,8 +16,11 @@
 
 package com.android.apksig.internal.util;
 
+import com.android.apksig.ApkSigOptions;
+import com.android.apksig.ApkSigOptions.ByteBufferAllocationMode;
 import com.android.apksig.util.DataSink;
 import com.android.apksig.util.DataSource;
+
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.BufferOverflowException;
@@ -105,15 +108,12 @@ public class FileChannelDataSource implements DataSource {
             int chunkSize = (int) Math.min(remaining, buf.capacity());
             int chunkRemaining = chunkSize;
             buf.limit(chunkSize);
-            synchronized (mChannel) {
-                mChannel.position(chunkOffsetInFile);
-                while (chunkRemaining > 0) {
-                    int read = mChannel.read(buf);
-                    if (read < 0) {
-                        throw new IOException("Unexpected EOF encountered");
-                    }
-                    chunkRemaining -= read;
+            while (chunkRemaining > 0) {
+                int read = mChannel.read(buf, chunkOffsetInFile + chunkSize - chunkRemaining);
+                if (read < 0) {
+                    throw new IOException("Unexpected EOF encountered");
                 }
+                chunkRemaining -= read;
             }
             buf.flip();
             sink.consume(buf);
@@ -142,10 +142,9 @@ public class FileChannelDataSource implements DataSource {
             // the buffer's limit to avoid reading more than size bytes.
             dest.limit(dest.position() + size);
             while (remaining > 0) {
-                int chunkSize;
-                synchronized (mChannel) {
-                    mChannel.position(offsetInFile);
-                    chunkSize = mChannel.read(dest);
+                int chunkSize = mChannel.read(dest, offsetInFile);
+                if (chunkSize < 0) {
+                    throw new IOException("Unexpected EOF encountered");
                 }
                 offsetInFile += chunkSize;
                 remaining -= chunkSize;
@@ -160,7 +159,11 @@ public class FileChannelDataSource implements DataSource {
         if (size < 0) {
             throw new IndexOutOfBoundsException("size: " + size);
         }
-        ByteBuffer result = ByteBuffer.allocate(size);
+        ByteBuffer result =
+                ApkSigOptions.getInstance().getByteBufferAllocationMode()
+                        == ByteBufferAllocationMode.DIRECT
+                ? ByteBuffer.allocateDirect(size)
+                : ByteBuffer.allocate(size);
         copyTo(offset, size, result);
         result.flip();
         return result;

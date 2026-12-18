@@ -24,6 +24,7 @@ import com.android.build.gradle.internal.scope.InternalArtifactType
 import com.android.build.gradle.internal.services.Aapt2Input
 import com.android.build.gradle.internal.services.getAapt2Executable
 import com.android.build.gradle.internal.signing.SigningConfigDataProvider
+import com.android.build.gradle.internal.signing.SigningInputs
 import com.android.build.gradle.internal.tasks.factory.VariantTaskCreationAction
 import com.android.buildanalyzer.common.TaskCategory
 import com.android.tools.build.bundletool.androidtools.Aapt2Command
@@ -38,22 +39,21 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ForkJoinPool
 import java.util.zip.ZipInputStream
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
-import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Nested
-import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskProvider
-import org.gradle.work.DisableCachingByDefault
 
 /** Task that generates the standalone from a bundle. */
-@DisableCachingByDefault
+@CacheableTask
 @BuildAnalyzer(primaryTaskCategory = TaskCategory.APK_PACKAGING)
-abstract class BundleToStandaloneApkTask : NonIncrementalTask(), UsesSigningConfigEncryptionBuildService {
+abstract class BundleToStandaloneApkTask : NonIncrementalTask(), SigningInputs, UsesSigningConfigEncryptionBuildService {
 
   @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val bundle: RegularFileProperty
 
@@ -61,19 +61,13 @@ abstract class BundleToStandaloneApkTask : NonIncrementalTask(), UsesSigningConf
 
   @get:OutputFile abstract val outputFile: RegularFileProperty
 
-  @get:OutputDirectory
-  val outputDirectory: File
-    get() = outputFile.get().asFile.parentFile!!
-
-  @get:Input
-  val fileName: String
-    get() = outputFile.get().asFile.name
-
   private lateinit var tempDirectory: File
 
   @get:Nested
   lateinit var signingConfigData: SigningConfigDataProvider
     private set
+
+  abstract override val signingKeystoreFile: ConfigurableFileCollection
 
   override fun doTaskAction() {
     workerExecutor.noIsolation().submit(BundleToolRunnable::class.java) {
@@ -106,7 +100,7 @@ abstract class BundleToStandaloneApkTask : NonIncrementalTask(), UsesSigningConf
 
   abstract class BundleToolRunnable : ProfileAwareWorkAction<Params>() {
     override fun run() {
-      FileUtils.cleanOutputDir(parameters.outputFile.asFile.get().parentFile)
+      FileUtils.deleteIfExists(parameters.outputFile.asFile.get())
       FileUtils.cleanOutputDir(parameters.temporaryDir.get())
 
       val outputApksBundle = parameters.temporaryDir.get().toPath().resolve("universal_bundle.apks")
@@ -183,6 +177,8 @@ abstract class BundleToStandaloneApkTask : NonIncrementalTask(), UsesSigningConf
       }
       task.tempDirectory = creationConfig.paths.getIncrementalDir(name)
       task.signingConfigData = SigningConfigDataProvider.create(creationConfig)
+      creationConfig.signingConfig?.let { config -> task.signingKeystoreFile.from(config.storeFile.map { listOf(it) }.orElse(emptyList())) }
+      task.signingKeystoreFile.disallowChanges()
     }
   }
 }

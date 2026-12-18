@@ -89,10 +89,19 @@ constructor(private val name: String, val dslServices: DslServices, val androidR
    */
   internal open fun targetsVariant(variant: ComponentIdentity, testBuildType: String?): Boolean = targetVariants.contains(variant.name)
 
-  private val targets =
-    dslServices.domainObjectContainer(AgpTestSuiteTarget::class.java) { name -> AgpTestSuiteTargetImpl(this@AgpTestSuiteImpl, name) }
+  private val _targets by
+    lazy(LazyThreadSafetyMode.NONE) {
+      dslServices.domainObjectContainer(AgpTestSuiteTarget::class.java) { name -> AgpTestSuiteTargetImpl(name) }
+    }
 
-  override fun getTargets(): NamedDomainObjectContainer<AgpTestSuiteTarget> = targets
+  override fun getTargets(): NamedDomainObjectContainer<AgpTestSuiteTarget> = _targets
+
+  /**
+   * Name of the target used when the suite declares no target (see `TestSuiteBuilderImpl.targets`), or null if such a suite has no target
+   * (and so no test task).
+   */
+  internal open val defaultTargetName: String?
+    get() = null
 
   override var requiresUpdateTask = false
 
@@ -135,7 +144,7 @@ constructor(private val name: String, val dslServices: DslServices, val androidR
   internal val testTaskProviderConfigActions = mutableListOf<TaskProvider<out Test>.(TestTaskContext) -> Unit>()
 
   internal fun getTargetTestTaskConfigActions(): Map<String, List<Test.(TestTaskContext) -> Unit>> =
-    targets
+    getTargets()
       .filterIsInstance<AgpTestSuiteTargetImpl>()
       .filter { it.testTaskConfigActions.isNotEmpty() }
       .associate { it.name to it.testTaskConfigActions.toList() }

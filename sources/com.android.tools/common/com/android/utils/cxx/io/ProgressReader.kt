@@ -21,6 +21,8 @@ import java.io.File
 import java.io.FileReader
 import java.io.Reader
 import java.lang.Long.min
+import java.util.concurrent.TimeUnit
+import java.util.function.LongSupplier
 
 // The default number of milliseconds between progress updates.
 const val DEFAULT_MINIMUM_PROGRESS_INTERVAL_MILLIS = 1000L
@@ -44,13 +46,22 @@ fun File.progressReader(progressIntervalMillis: Long = DEFAULT_MINIMUM_PROGRESS_
  * The [progressIntervalMillis] field is the minimum number of milliseconds between progress posts. If [progressIntervalMillis] is zero then
  * progress is posted each time [postProgress] is called. If [progressIntervalMillis] is MAX_VALUE then [postProgress] is not called.
  */
-class ProgressReader(
+class ProgressReader
+@JvmOverloads
+constructor(
   private val reader: Reader,
   private val filename: String,
   private val totalBytes: Long,
   private val progressIntervalMillis: Long,
+  private val nanoTimeSupplier: LongSupplier = LongSupplier(System::nanoTime),
 ) : Reader() {
-  private var lastProgressPostedMillis = System.currentTimeMillis()
+  private val progressIntervalNanos = TimeUnit.MILLISECONDS.toNanos(progressIntervalMillis)
+  private var lastProgressPostedNanos =
+    if (progressIntervalMillis > 0 && progressIntervalMillis != Long.MAX_VALUE) {
+      nanoTimeSupplier.asLong
+    } else {
+      0L
+    }
   private var bytesRead: Long = 0L
 
   /** Override of [read] that counts bytes read and lines read. */
@@ -67,10 +78,10 @@ class ProgressReader(
   fun postProgress(progress: ProgressCallback) {
     if (progressIntervalMillis == Long.MAX_VALUE) return
     if (progressIntervalMillis > 0) {
-      val current = System.currentTimeMillis()
-      val elapsed = current - lastProgressPostedMillis
-      if (elapsed < progressIntervalMillis) return
-      lastProgressPostedMillis = current
+      val current = nanoTimeSupplier.asLong
+      val elapsed = current - lastProgressPostedNanos
+      if (elapsed < progressIntervalNanos) return
+      lastProgressPostedNanos = current
     }
     progress(filename, totalBytes, bytesRead)
   }

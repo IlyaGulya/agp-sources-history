@@ -20,6 +20,7 @@ import com.android.build.api.dsl.AarMetadata
 import com.android.build.api.dsl.AbiSplit
 import com.android.build.api.dsl.AgpTestSuite
 import com.android.build.api.dsl.AndroidTest
+import com.android.build.api.dsl.AndroidTestSuite
 import com.android.build.api.dsl.AnnotationProcessorOptions
 import com.android.build.api.dsl.ApplicationPublishing
 import com.android.build.api.dsl.AssetPackBundleExtension
@@ -49,6 +50,7 @@ import com.android.build.api.dsl.DependencySelection
 import com.android.build.api.dsl.DexPackaging
 import com.android.build.api.dsl.ExternalNativeBuild
 import com.android.build.api.dsl.FusedLibraryExtension
+import com.android.build.api.dsl.InstrumentationRunner
 import com.android.build.api.dsl.JUnitEngineSpec
 import com.android.build.api.dsl.JavaCompileOptions
 import com.android.build.api.dsl.JniLibsPackaging
@@ -67,6 +69,7 @@ import com.android.build.api.dsl.NdkBuild
 import com.android.build.api.dsl.Optimization
 import com.android.build.api.dsl.Packaging
 import com.android.build.api.dsl.ResourcesPackaging
+import com.android.build.api.dsl.RobolectricTestSuite
 import com.android.build.api.dsl.ScreenshotTestSuite
 import com.android.build.api.dsl.SigningConfig
 import com.android.build.api.dsl.Split
@@ -74,11 +77,13 @@ import com.android.build.api.dsl.Splits
 import com.android.build.api.dsl.TargetSdkSpec
 import com.android.build.api.dsl.TargetSdkVersion
 import com.android.build.api.dsl.TestOptions
+import com.android.build.api.dsl.UnitTestSuite
 import com.android.build.api.dsl.VcsInfo
 import com.android.build.api.dsl.ViewBinding
 import com.android.build.gradle.internal.dsl.AarMetadataImpl
 import com.android.build.gradle.internal.dsl.AbiSplitOptions
 import com.android.build.gradle.internal.dsl.AndroidTestImpl
+import com.android.build.gradle.internal.dsl.AndroidTestSuiteImpl
 import com.android.build.gradle.internal.dsl.AnnotationProcessorOptions as AnnotationProcessorOptionsImpl
 import com.android.build.gradle.internal.dsl.ApplicationPublishingImpl
 import com.android.build.gradle.internal.dsl.AssetPackBundleExtensionImpl
@@ -104,6 +109,7 @@ import com.android.build.gradle.internal.dsl.DependencySelectionImpl
 import com.android.build.gradle.internal.dsl.DexPackagingImpl
 import com.android.build.gradle.internal.dsl.ExternalNativeBuild as ExternalNativeBuildImpl
 import com.android.build.gradle.internal.dsl.FusedLibraryExtensionImpl
+import com.android.build.gradle.internal.dsl.InstrumentationRunnerImpl
 import com.android.build.gradle.internal.dsl.JavaCompileOptions as JavaCompileOptionsImpl
 import com.android.build.gradle.internal.dsl.JniLibsPackagingImpl
 import com.android.build.gradle.internal.dsl.KmpOptimizationImpl
@@ -115,8 +121,10 @@ import com.android.build.gradle.internal.dsl.MultiDexConfigImpl
 import com.android.build.gradle.internal.dsl.NdkBuildOptions
 import com.android.build.gradle.internal.dsl.OptimizationImpl
 import com.android.build.gradle.internal.dsl.ResourcesPackagingImpl
+import com.android.build.gradle.internal.dsl.RobolectricTestSuiteImpl
 import com.android.build.gradle.internal.dsl.ScreenshotTestSuiteImpl
 import com.android.build.gradle.internal.dsl.SplitOptions
+import com.android.build.gradle.internal.dsl.UnitTestSuiteImpl
 import com.android.build.gradle.internal.dsl.VcsInfoImpl
 import com.android.build.gradle.internal.dsl.ViewBindingOptionsImpl
 import org.gradle.api.JavaVersion
@@ -187,6 +195,10 @@ val AGP_SUPPORTED_PROPERTY_TYPES: List<SupportedPropertyType> =
     SupportedPropertyType.Block(AgpTestSuite::class.java, com.android.build.gradle.internal.dsl.AgpTestSuiteImpl::class.java),
     SupportedPropertyType.Block(ScreenshotTestSuite::class.java, ScreenshotTestSuiteImpl::class.java),
     SupportedPropertyType.Block(BackupTestSuite::class.java, BackupTestSuiteImpl::class.java),
+    SupportedPropertyType.Block(UnitTestSuite::class.java, UnitTestSuiteImpl::class.java),
+    SupportedPropertyType.Block(RobolectricTestSuite::class.java, RobolectricTestSuiteImpl::class.java),
+    SupportedPropertyType.Block(AndroidTestSuite::class.java, AndroidTestSuiteImpl::class.java),
+    SupportedPropertyType.Block(InstrumentationRunner::class.java, InstrumentationRunnerImpl::class.java),
     SupportedPropertyType.Block(JUnitEngineSpec::class.java, com.android.build.gradle.internal.dsl.JUnitEngineSpecImpl::class.java),
     SupportedPropertyType.Block(CompileSdkSpec::class.java, com.android.build.gradle.internal.dsl.CompileSdkSpecImpl::class.java),
     SupportedPropertyType.Block(CompileSdkBetaSpec::class.java, CompileSdkBetaSpecImpl::class.java),

@@ -70,4 +70,16 @@ interface TestSuiteCreationConfig : TestSuite {
 
   /** Package name of the app the test APK instruments: the tested app, or the test APK itself for libraries. */
   val instrumentationTargetPackageId: Provider<String>
+
+  /** Instrumentation runner arguments declared on the suite. Command-line arguments take precedence over these. */
+  val instrumentationRunnerArguments: Provider<Map<String, String>>
+
+  /** On-device execution mode for this suite (the suite's `execution` for `androidTestSuites`, or `testOptions.execution` otherwise). */
+  val androidTestExecution: Provider<String>
+
+  /**
+   * Whether animations are disabled while this suite runs (the suite's `animationsDisabled` for `androidTestSuites`, or
+   * `testOptions.animationsDisabled` otherwise).
+   */
+  val animationsDisabled: Provider<Boolean>
 }

@@ -57,7 +57,7 @@ public abstract class ApkUtils {
      */
     public static ZipSections findZipSections(DataSource apk)
             throws IOException, ZipFormatException {
-        com.android.apksig.zip.ZipSections zipSections = ApkUtilsLite.findZipSections(apk);
+        com.android.apksig.zip.ZipSections zipSections = ZipUtils.findZipSections(apk);
         return new ZipSections(
                 zipSections.getZipCentralDirectoryOffset(),
                 zipSections.getZipCentralDirectorySizeBytes(),
@@ -353,6 +353,19 @@ public abstract class ApkUtils {
      * @throws CodenameMinSdkVersionException if the {@code codename} is not supported
      */
     static int getMinSdkVersionForCodename(String codename) throws CodenameMinSdkVersionException {
+        switch (codename) {
+            case "Baklava":
+                // VIC (35) was the version before Baklava, return VIC version minus one
+                return 34;
+            case "CinnamonBun":
+                // Baklava (36) was the version before CinnamonBun, return Baklava version minus one
+                return 35;
+            case "CANARY":
+            case "DEV":
+                // 10_000 minus one
+                return 9999;
+        }
+
         char firstChar = codename.isEmpty() ? ' ' : codename.charAt(0);
         // Codenames are case-sensitive. Only codenames starting with A-Z are supported for now.
         // We only look at the first letter of the codename as this is the most important letter.
@@ -373,7 +386,7 @@ public abstract class ApkUtils {
             // element at insertionIndex (if present) is greater than firstChar.
             int insertionIndex = -1 - searchResult; // insertionIndex is in [0; array length]
             if (insertionIndex == 0) {
-                // 'A' or 'B' -- never released to public
+                // 'A' or 'B' (not Baklava) -- never released to public
                 return 1;
             } else {
                 // The element at insertionIndex - 1 is the newest older codename.

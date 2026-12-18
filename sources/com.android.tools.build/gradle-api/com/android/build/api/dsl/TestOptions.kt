@@ -156,4 +156,13 @@ interface TestOptions {
 
   /** Configures the specialized Backup TestSuite designed for Automated Backup & Restore Testing. */
   @get:Incubating val backupTests: NamedDomainObjectContainer<BackupTestSuite>
+
+  /** Configures the test suites that run JVM unit tests on the host machine. See [UnitTestSuite]. */
+  @get:Incubating val unitTestSuites: NamedDomainObjectContainer<UnitTestSuite>
+
+  /** Configures the test suites that run Robolectric tests on the host machine. See [RobolectricTestSuite]. */
+  @get:Incubating val robolectricTests: NamedDomainObjectContainer<RobolectricTestSuite>
+
+  /** Configures the test suites that run instrumented tests on Android devices. See [AndroidTestSuite]. */
+  @get:Incubating val androidTestSuites: NamedDomainObjectContainer<AndroidTestSuite>
 }

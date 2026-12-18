@@ -249,12 +249,6 @@ enum class BooleanOption(
   ENABLE_NATIVE_COMPILER_SETTINGS_CACHE("android.enableNativeCompilerSettingsCache", false, FeatureStage.Experimental),
   ENABLE_CMAKE_BUILD_COHABITATION("android.enableCmakeBuildCohabitation", false, FeatureStage.Experimental),
   ENABLE_PROGUARD_RULES_EXTRACTION("android.proguard.enableRulesExtraction", true, FeatureStage.Experimental),
-  ENABLE_JAVA_RESOURCE_OPTIMIZATIONS(
-    "android.experimental.enableJavaResourceOptimizations",
-    true,
-    FeatureStage.Experimental,
-    FutureStage(Version.VERSION_10_0, true, FeatureStage.Removed(Version.VERSION_10_0)),
-  ),
   /**
    * Disables all constraints overriding all the other related flags.
    *
@@ -305,7 +299,7 @@ enum class BooleanOption(
   /** Whether to omit line numbers when writing lint baselines */
   LINT_BASELINE_OMIT_LINE_NUMBERS("android.lint.baselineOmitLineNumbers", false, FeatureStage.Experimental),
   ENABLE_NEW_TEST_DSL("android.experimental.enableNewTestDsl", false, FeatureStage.Experimental),
-  @Suppress("unused") ENABLE_SCREENSHOT_TEST("android.experimental.enableScreenshotTest", false, FeatureStage.Experimental),
+  ENABLE_SCREENSHOT_TEST("android.experimental.enableScreenshotTest", false, FeatureStage.Experimental),
   /**
    * Controls where reference images are stored and read from for Compose Screenshot test suites.
    * - When `true` (default), both update and validate screenshot tasks use the source reference directory
@@ -321,7 +315,7 @@ enum class BooleanOption(
     true,
     FeatureStage.Experimental,
   ),
-  @Suppress("unused") ENABLE_BACKUP_TEST("android.experimental.enableBackupTest", false, FeatureStage.Experimental),
+  ENABLE_BACKUP_TEST("android.experimental.enableBackupTest", false, FeatureStage.Experimental),
 
   /** Whether to enable kotlin compilation for test fixtures */
   ENABLE_TEST_FIXTURES_KOTLIN_SUPPORT("android.experimental.enableTestFixturesKotlinSupport", false, FeatureStage.Experimental),
@@ -334,6 +328,12 @@ enum class BooleanOption(
 
   /** Whether to enable the deviceTargetingConfig option in app bundles. */
   ENABLE_DEVICE_TARGETING_CONFIG_API("android.experimental.enableDeviceTargetingConfigApi", false, FeatureStage.Experimental),
+
+  /**
+   * Whether AGP supports the `android:featureFlag` attribute of value resources and `androidResources.featureFlags`. When disabled, AGP
+   * handles resources as before, and setting feature flags fails the build.
+   */
+  ENABLE_RESOURCE_FEATURE_FLAGS("android.experimental.enableResourceFeatureFlags", false, FeatureStage.Experimental),
 
   /** Dump all artifacts locations in a json file in the variant build output folder. */
   DUMP_ARTIFACTS_LOCATIONS("android.debug.dumpArtifactsLocations", defaultValue = false, FeatureStage.Experimental),
@@ -831,6 +831,12 @@ enum class BooleanOption(
     FeatureStage.Enforced(Version.VERSION_9_0),
   ),
   @Suppress("unused") FUSED_LIBRARY_SUPPORT("android.fusedLibrarySupport", true, FeatureStage.Enforced(Version.VERSION_9_0)),
+  @Suppress("unused")
+  ENABLE_JAVA_RESOURCE_OPTIMIZATIONS(
+    "android.experimental.enableJavaResourceOptimizations",
+    true,
+    FeatureStage.Enforced(Version.VERSION_9_7),
+  ),
 
   /* ----------------
    * REMOVED API

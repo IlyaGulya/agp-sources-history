@@ -77,6 +77,9 @@ class TestSuiteApkCreationConfig(val testSuite: TestSuiteCreationConfig, val sou
   override val baseName: String
     get() = sourceContainer.identifier
 
+  override val applicationId: Provider<String>
+    get() = testSuite.testApplicationId
+
   override val namespace: Provider<String> by lazy {
     val testedExtension = sourceContainer.project.extensions.findByType(TestedExtension::class.java)
     val testNs = testedExtension?.testNamespace
@@ -143,7 +146,15 @@ class TestSuiteApkCreationConfig(val testSuite: TestSuiteCreationConfig, val sou
     } else {
       val extension = sourceContainer.project.extensions.findByType(CommonExtension::class.java)
       val dslSigningConfig = extension?.signingConfigs?.findByName("debug") as? com.android.build.gradle.internal.dsl.SigningConfig
-      dslSigningConfig?.let { SigningConfigImpl(it, testSuite.variantServices, testSuite.testedVariant.minSdk.apiLevel, targetApi = null) }
+      dslSigningConfig?.let {
+        SigningConfigImpl(
+          it,
+          testSuite.variantServices,
+          testSuite.testedVariant.minSdk.apiLevel,
+          targetApi = null,
+          validatedSigningConfig = artifacts.get(InternalArtifactType.VALIDATE_SIGNING_CONFIG),
+        )
+      }
     }
   }
 

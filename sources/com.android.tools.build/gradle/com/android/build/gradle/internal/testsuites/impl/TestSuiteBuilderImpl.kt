@@ -20,6 +20,8 @@ import com.android.build.api.dsl.AgpTestSuiteInputParameters
 import com.android.build.api.variant.JUnitEngineSpecBuilder
 import com.android.build.api.variant.TestSuiteBuilder
 import com.android.build.gradle.internal.core.dsl.AgpTestSuiteDslInfo
+import com.android.build.gradle.internal.dsl.AgpTestSuiteImpl
+import com.android.build.gradle.internal.dsl.AgpTestSuiteTargetImpl
 import com.android.build.gradle.internal.dsl.JUnitEngineSpecImpl
 import com.android.build.gradle.internal.dsl.TestSuiteAssetsSpecImpl
 import com.android.build.gradle.internal.services.BaseServices
@@ -98,7 +100,11 @@ internal constructor(
 
   internal val testSuite = testSuiteDslInfo.testSuite
 
-  override val targets = testSuiteDslInfo.targets.associate { it.name to TestSuiteTargetBuilderImpl(it) }
+  /** The declared targets, or the suite's default target if it declares none and has one ([AgpTestSuiteImpl.defaultTargetName]). */
+  override val targets =
+    testSuiteDslInfo.targets
+      .ifEmpty { testSuite.defaultTargetName?.let { listOf(AgpTestSuiteTargetImpl(it)) }.orEmpty() }
+      .associate { it.name to TestSuiteTargetBuilderImpl(it) }
 
   override fun getName(): String = _name
 

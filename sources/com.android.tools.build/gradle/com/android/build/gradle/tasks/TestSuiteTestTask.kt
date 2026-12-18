@@ -46,7 +46,7 @@ import com.android.build.gradle.internal.coverage.ON_DEVICE_COVERAGE_METADATA_FI
 import com.android.build.gradle.internal.coverage.TestSuiteCoverageWorkAction
 import com.android.build.gradle.internal.coverage.filterValidJacocoCoverageFiles
 import com.android.build.gradle.internal.coverage.findOnDeviceCoverageFiles
-import com.android.build.gradle.internal.coverage.getTestSuiteJacocoVersion
+import com.android.build.gradle.internal.dsl.AndroidAgpTestSuiteImpl
 import com.android.build.gradle.internal.dsl.ManagedVirtualDevice
 import com.android.build.gradle.internal.initialize
 import com.android.build.gradle.internal.publishing.AndroidArtifacts
@@ -70,12 +70,16 @@ import com.android.build.gradle.internal.test.report.XMLReportAggregator
 import com.android.build.gradle.internal.test.report.clearTestReportAggregationResults
 import com.android.build.gradle.internal.test.report.processTestReportAggregation
 import com.android.build.gradle.internal.test.report.withMarkdownReportLine
+import com.android.build.gradle.internal.testing.ADDITIONAL_TEST_OUTPUT_DIR_ON_DEVICE_KEY
 import com.android.build.gradle.internal.testing.COVERAGE_DIR_ON_DEVICE_KEY
 import com.android.build.gradle.internal.testing.COVERAGE_FILE_ON_DEVICE_KEY
 import com.android.build.gradle.internal.testing.COVERAGE_TYPE_KEY
+import com.android.build.gradle.internal.testing.EMULATOR_CONTROL_ENABLED_KEY
 import com.android.build.gradle.internal.testing.INSTRUMENTATION_ARGS_KEY
 import com.android.build.gradle.internal.testing.INSTRUMENTATION_RUNNER_CLASS_KEY
 import com.android.build.gradle.internal.testing.INSTRUMENTATION_TARGET_PACKAGE_ID_KEY
+import com.android.build.gradle.internal.testing.INSTRUMENT_IN_PCC_KEY
+import com.android.build.gradle.internal.testing.STREAM_BASE64_ENCODED_RESULT_KEY
 import com.android.build.gradle.internal.testing.TEST_COVERAGE_ENABLED_KEY
 import com.android.build.gradle.internal.testing.TEST_PACKAGE_ID_KEY
 import com.android.build.gradle.internal.testing.TestData
@@ -145,6 +149,7 @@ import org.gradle.api.tasks.VerificationException
 import org.gradle.api.tasks.testing.Test
 import org.gradle.api.tasks.testing.junitplatform.JUnitPlatformOptions
 import org.gradle.process.CommandLineArgumentProvider
+import org.gradle.testing.jacoco.plugins.JacocoPluginExtension
 import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 import org.gradle.util.GradleVersion
 import org.gradle.workers.WorkerExecutor
@@ -896,6 +901,7 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
     private val targetManagedDevices: List<ManagedVirtualDevice>,
     private val deviceSerials: Provider<List<String>>? = null,
     private val isUpdate: Boolean = false,
+    private val jacocoVersion: String? = null,
   ) : GlobalTaskCreationAction<LegacyReportingTestSuiteTestTask>() {
 
     override val name: String
@@ -924,12 +930,16 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
       val variantName = testedVariant.name
       val collectsDeviceCoverage = testApkSource != null && creationConfig.codeCoverageEnabled && testedVariant.debuggable && !isUpdate
       val coverageEnabledForTask = coverageEnabledForTask()
+      val resolvedJacocoVersion = if (coverageEnabledForTask) jacocoVersion else null
+      if (coverageEnabledForTask && hasHostJar && resolvedJacocoVersion != null) {
+        task.project.extensions.findByType(JacocoPluginExtension::class.java)?.toolVersion = resolvedJacocoVersion
+      }
 
       configureCoverageAndMetadata(
         task = task,
         services = creationConfig.services,
         codeCoverageEnabled = coverageEnabledForTask,
-        jacocoVersion = if (coverageEnabledForTask) getTestSuiteJacocoVersion(task.project, creationConfig) else null,
+        jacocoVersion = resolvedJacocoVersion,
         testedVariant = testedVariant,
         testSuiteName = testSuiteName,
         testSuiteTarget = targetName,
@@ -1029,13 +1039,11 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
       )
 
       if (creationConfig.junitEngineSpec.inputs.contains(AgpTestSuiteInputParameters.ANDROID_TEST_EXECUTION_MODE)) {
-        task.executionMode.setDisallowChanges(creationConfig.global.androidTestOptions.execution)
+        task.executionMode.setDisallowChanges(creationConfig.androidTestExecution)
       }
 
       if (creationConfig.junitEngineSpec.inputs.contains(AgpTestSuiteInputParameters.ANIMATIONS_DISABLED)) {
-        task.animationsDisabled.setDisallowChanges(
-          creationConfig.services.provider { creationConfig.global.androidTestOptions.animationsDisabled }
-        )
+        task.animationsDisabled.setDisallowChanges(creationConfig.animationsDisabled)
       }
 
       if (creationConfig.junitEngineSpec.inputs.contains(AgpTestSuiteInputParameters.TEST_UTIL_APKS)) {
@@ -1047,6 +1055,10 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
 
       task.managedDevices.addAll(targetManagedDevices)
       task.managedDevices.disallowChanges()
+      if (testSuiteTarget.targetDevices.isNotEmpty()) {
+        // Run only on the target's managed devices, not also on devices that happen to be connected through adb.
+        task.includeConnectedDevices.setDisallowChanges(false)
+      }
 
       creationConfig.sourceContainers.forEach { sourceContainer: TestSuiteSourceContainer ->
         when (val sourceSet = sourceContainer.source) {
@@ -1267,8 +1279,14 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
         creationConfig.global.buildToolsRevision,
       )
 
-      task.hasDeviceTests.setDisallowChanges(
-        testApkSource != null && (!hasHostJar || "android-test-engine" in creationConfig.junitEngineSpec.includeEngines)
+      val usesAndroidTestEngine = AndroidAgpTestSuiteImpl.ANDROID_TEST_ENGINE_ID in creationConfig.junitEngineSpec.includeEngines
+      task.hasDeviceTests.setDisallowChanges(testApkSource != null && (!hasHostJar || usesAndroidTestEngine))
+
+      // This Gradle property key is hard coded in Android Studio.
+      // We will remove it once Android Studio can consume test report using
+      // the tooling api.
+      task.legacyTestReportingRedirectionEnabled.setDisallowChanges(
+        task.project.providers.gradleProperty(LegacyReportingTestSuiteTestTask.ENABLE_UTP_REPORTING_PROPERTY).orNull?.toBoolean() ?: false
       )
 
       // Only a suite that collects device coverage carries the on-device coverage agent in its test APK, so only such a suite asks the
@@ -1279,6 +1297,18 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
       if (testApkSource != null) {
         task.engineInputProperties.put(UNINSTALL_AFTER_TESTS_KEY, "true")
         task.engineInputProperties.put(TEST_COVERAGE_ENABLED_KEY, collectsDeviceCoverage.toString())
+        val emulatorControl = creationConfig.global.androidTestOptions.emulatorControl
+        val emulatorControlEnabled =
+          emulatorControl.enable && creationConfig.services.projectOptions.get(BooleanOption.ENABLE_EMULATOR_CONTROL)
+        task.engineInputProperties.put(EMULATOR_CONTROL_ENABLED_KEY, emulatorControlEnabled.toString())
+        task.engineInputProperties.put(
+          INSTRUMENT_IN_PCC_KEY,
+          creationConfig.global.androidTestOptions.instrumentInPrivateComputeCore.toString(),
+        )
+        task.engineInputProperties.put(
+          STREAM_BASE64_ENCODED_RESULT_KEY,
+          task.legacyTestReportingRedirectionEnabled.map { it.toString() },
+        )
       }
 
       task.engineInputProperties.putAll(junitEngineSpec.inputProperties)
@@ -1295,25 +1325,43 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
           task.engineInputProperties.put(UNINSTALL_AFTER_TESTS_KEY, "false")
         }
 
-        val extraRunnerArgs = creationConfig.services.projectOptions.extraInstrumentationTestRunnerArgs
+        val cliRunnerArgs = creationConfig.services.projectOptions.extraInstrumentationTestRunnerArgs
+        val suiteRunnerArgs = creationConfig.instrumentationRunnerArguments
+        // Runner arguments declared on the suite, overridden by the command-line ones.
+        val extraRunnerArgs = suiteRunnerArgs.zip(cliRunnerArgs) { suite, cli -> suite + cli }
         task.engineInputProperties.put(
           USE_TEST_STORAGE_SERVICE_KEY,
-          junitEngineSpec.inputProperties.getting(USE_TEST_STORAGE_SERVICE_KEY).orElse("").zip(extraRunnerArgs) { propValue, cliArgs ->
-            cliArgs["useTestStorageService"] ?: propValue.ifBlank { "false" }
+          junitEngineSpec.inputProperties.getting(USE_TEST_STORAGE_SERVICE_KEY).orElse("").zip(extraRunnerArgs) { propValue, runnerArgs ->
+            runnerArgs["useTestStorageService"] ?: propValue.ifBlank { "false" }
           },
         )
         task.engineInputProperties.put(
           COVERAGE_FILE_ON_DEVICE_KEY,
-          junitEngineSpec.inputProperties.getting(COVERAGE_FILE_ON_DEVICE_KEY).orElse("").zip(extraRunnerArgs) { propValue, cliArgs ->
-            cliArgs["coverageFile"] ?: propValue
+          junitEngineSpec.inputProperties.getting(COVERAGE_FILE_ON_DEVICE_KEY).orElse("").zip(extraRunnerArgs) { propValue, runnerArgs ->
+            runnerArgs["coverageFile"] ?: propValue
           },
         )
         task.engineInputProperties.put(
           COVERAGE_DIR_ON_DEVICE_KEY,
-          junitEngineSpec.inputProperties.getting(COVERAGE_DIR_ON_DEVICE_KEY).orElse("").zip(extraRunnerArgs) { propValue, cliArgs ->
-            cliArgs["coverageFilePath"] ?: propValue
+          junitEngineSpec.inputProperties.getting(COVERAGE_DIR_ON_DEVICE_KEY).orElse("").zip(extraRunnerArgs) { propValue, runnerArgs ->
+            runnerArgs["coverageFilePath"] ?: propValue
           },
         )
+        task.engineInputProperties.put(
+          ADDITIONAL_TEST_OUTPUT_DIR_ON_DEVICE_KEY,
+          junitEngineSpec.inputProperties.getting(ADDITIONAL_TEST_OUTPUT_DIR_ON_DEVICE_KEY).orElse("").zip(extraRunnerArgs) {
+            propValue,
+            runnerArgs ->
+            runnerArgs["additionalTestOutputDir"] ?: propValue
+          },
+        )
+        if (usesAndroidTestEngine && creationConfig.services.projectOptions[BooleanOption.ENABLE_ADDITIONAL_ANDROID_TEST_OUTPUT]) {
+          task.additionalTestOutputDir.set(
+            creationConfig.services.projectInfo.getOutputsDir().map {
+              it.dir("android_test_additional_output/${testedVariant.name}/$name")
+            }
+          )
+        }
 
         val suiteArgs = junitEngineSpec.inputProperties.getting(INSTRUMENTATION_ARGS_KEY).orElse("")
         // The list of the tested classes, which the agent instruments instead of the classes under the prefix (see
@@ -1343,14 +1391,14 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
           testedVariant.namespace
             .zip(suiteArgs) { namespace, args -> namespace to args }
             .zip(classListPath) { (namespace, args), classList -> Triple(namespace, args, classList) }
-            .zip(extraRunnerArgs) { (namespace, args, classList), cliArgs ->
+            .zip(extraRunnerArgs) { (namespace, args, classList), runnerArgs ->
               val parts = mutableListOf<String>()
               if (onDeviceCoverage) {
                 // The agent instruments the classes under the tested app's namespace, as for androidTest. Without this prefix, the engine
                 // falls back to the tested application id, which doesn't match when there is an applicationIdSuffix.
                 parts.add(formatInstrumentationArgs(mapOf(prefixesArg to namespace.replace('.', '/'))))
                 // A prefix that the suite or the command line sets keeps working: the class list would replace it.
-                val prefixIsSet = containsInstrumentationArgKey(args, prefixesArg) || prefixesArg in cliArgs
+                val prefixIsSet = containsInstrumentationArgKey(args, prefixesArg) || prefixesArg in runnerArgs
                 if (classList.isNotEmpty() && !prefixIsSet) {
                   parts.add(formatInstrumentationArgs(mapOf(CoverageClassListTask.INSTRUMENTATION_ARG to classList)))
                 }
@@ -1358,8 +1406,8 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
               if (args.isNotBlank()) {
                 parts.add(args)
               }
-              if (cliArgs.isNotEmpty()) {
-                parts.add(formatInstrumentationArgs(cliArgs))
+              if (runnerArgs.isNotEmpty()) {
+                parts.add(formatInstrumentationArgs(runnerArgs))
               }
               parts.joinToString(",")
             }
@@ -1368,6 +1416,7 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
         )
       }
       task.engineInputProperties.disallowChanges()
+      task.additionalTestOutputDir.disallowChanges()
 
       task.useJUnitPlatform { testFramework: JUnitPlatformOptions ->
         testFramework.includeEngines(*creationConfig.junitEngineSpec.includeEngines.toTypedArray())
@@ -1412,13 +1461,6 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
 
       val htmlReport = testTaskReports.html
       htmlReport.outputLocation.fileProvider(creationConfig.services.projectInfo.getTestReportFolder().map { it.dir(task.name).asFile })
-
-      // This Gradle property key is hard coded in Android Studio.
-      // We will remove it once Android Studio can consume test report using
-      // the tooling api.
-      task.legacyTestReportingRedirectionEnabled.setDisallowChanges(
-        task.project.providers.gradleProperty(LegacyReportingTestSuiteTestTask.ENABLE_UTP_REPORTING_PROPERTY).orNull?.toBoolean() ?: false
-      )
     }
 
     /**
@@ -2158,6 +2200,39 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
       return computeBestOutput(deviceConfigProvider().abis, builtArtifacts, supportedAbis)
     }
 
+    /** Parsed metadata from [TEST_SUITE_METADATA_FILE] inside a coverage data directory. */
+    data class CoverageDataMetadata(
+      val modulePath: String,
+      val testedVariantName: String,
+      val testSuiteName: String,
+      val testTarget: String,
+      val jacocoVersion: String?,
+    )
+
+    fun parseCoverageMetadata(metadataFile: File): CoverageDataMetadata? {
+      if (!metadataFile.isFile) return null
+      val metadata =
+        metadataFile
+          .readLines()
+          .mapNotNull { line ->
+            val parts = line.split("=", limit = 2)
+            if (parts.size == 2) parts[0].trim() to parts[1].trim() else null
+          }
+          .toMap()
+      val modulePath = metadata[TEST_SUITE_METADATA_MODULE_KEY]?.takeIf { it.isNotEmpty() } ?: return null
+      val testedVariantName = metadata[TEST_SUITE_METADATA_VARIANT_KEY]?.takeIf { it.isNotEmpty() } ?: return null
+      val testSuiteName = metadata[TEST_SUITE_METADATA_SUITE_KEY]?.takeIf { it.isNotEmpty() } ?: return null
+      val testTarget = metadata[TEST_SUITE_METADATA_TARGET_KEY]?.takeIf { it.isNotEmpty() } ?: "unknown_target"
+      val jacocoVersion = metadata[TEST_SUITE_METADATA_JACOCO_VERSION_KEY]?.takeIf { it.isNotEmpty() }
+      return CoverageDataMetadata(
+        modulePath = modulePath,
+        testedVariantName = testedVariantName,
+        testSuiteName = testSuiteName,
+        testTarget = testTarget,
+        jacocoVersion = jacocoVersion,
+      )
+    }
+
     fun parseMetadata(metadataFile: File): Map<String, String> {
       val metadata =
         metadataFile
@@ -2257,7 +2332,7 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
         task.coverageEnabled.setDisallowChanges(true)
         if (jacocoVersion != null) {
           task.coverageJacocoVersion.setDisallowChanges(jacocoVersion)
-          val jacocoAntConfiguration = JacocoConfigurations.getJacocoAntTaskConfiguration(task.project, jacocoVersion)
+          val jacocoAntConfiguration = JacocoConfigurations.getJacocoAntTaskConfigurationForVersion(task.project, jacocoVersion)
           task.jacocoAntClasspath.from(task.project.files(jacocoAntConfiguration))
 
           val realTestedVariant =

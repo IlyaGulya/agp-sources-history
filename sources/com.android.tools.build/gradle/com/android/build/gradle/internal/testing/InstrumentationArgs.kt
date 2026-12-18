@@ -26,6 +26,10 @@ internal const val USE_TEST_STORAGE_SERVICE_KEY = "android-test.use-test-storage
 internal const val TEST_COVERAGE_ENABLED_KEY = "android-test.is-test-coverage-enabled"
 internal const val COVERAGE_FILE_ON_DEVICE_KEY = "android-test.coverage-file-on-device"
 internal const val COVERAGE_DIR_ON_DEVICE_KEY = "android-test.coverage-dir-on-device"
+internal const val ADDITIONAL_TEST_OUTPUT_DIR_ON_DEVICE_KEY = "android-test.additional-test-output-dir-on-device"
+internal const val EMULATOR_CONTROL_ENABLED_KEY = "android-test.emulator-control-enabled"
+internal const val INSTRUMENT_IN_PCC_KEY = "android-test.instrument-in-pcc"
+internal const val STREAM_BASE64_ENCODED_RESULT_KEY = "android-test.listener.stream-base64-encoded-result"
 internal const val COVERAGE_TYPE_KEY = "com.android.agp.test.COVERAGE_TYPE"
 
 /**

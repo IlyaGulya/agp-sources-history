@@ -17,10 +17,13 @@
 package com.android.build.gradle.internal.dsl
 
 import com.android.build.api.dsl.AgpTestSuite
+import com.android.build.api.dsl.AndroidTestSuite
 import com.android.build.api.dsl.BackupTestSuite
+import com.android.build.api.dsl.RobolectricTestSuite
 import com.android.build.api.dsl.ScreenshotTestSuite
 import com.android.build.api.dsl.TargetSdkSpec
 import com.android.build.api.dsl.TargetSdkVersion
+import com.android.build.api.dsl.UnitTestSuite
 import com.android.build.gradle.internal.services.DslServices
 import com.android.build.gradle.internal.utils.updateIfChanged
 import com.android.build.gradle.options.BooleanOption
@@ -30,6 +33,7 @@ import com.android.builder.model.v2.ide.ProjectType
 import com.android.utils.HelpfulEnumConverter
 import com.google.common.base.Preconditions
 import com.google.common.base.Verify
+import java.util.IdentityHashMap
 import javax.inject.Inject
 import org.gradle.api.Action
 import org.gradle.api.Incubating
@@ -63,6 +67,29 @@ abstract class TestOptions @Inject constructor(private val dslServices: DslServi
     dslServices.domainObjectContainer(BackupTestSuite::class.java) { name ->
       checkBackupTestEnabled()
       dslServices.newDecoratedInstance(BackupTestSuiteImpl::class.java, name, dslServices)
+    }
+
+  // (Implementing interface for kotlin)
+  override val unitTestSuites: NamedDomainObjectContainer<UnitTestSuite> =
+    dslServices.domainObjectContainer(UnitTestSuite::class.java) { name ->
+      checkTestSuiteContainerSupported("unitTestSuites")
+      dslServices.newDecoratedInstance(UnitTestSuiteImpl::class.java, name, dslServices)
+    }
+
+  // (Implementing interface for kotlin)
+  override val robolectricTests: NamedDomainObjectContainer<RobolectricTestSuite> =
+    dslServices.domainObjectContainer(RobolectricTestSuite::class.java) { name ->
+      checkTestSuiteContainerSupported("robolectricTests")
+      dslServices.newDecoratedInstance(RobolectricTestSuiteImpl::class.java, name, dslServices)
+    }
+
+  // (Implementing interface for kotlin)
+  override val androidTestSuites: NamedDomainObjectContainer<AndroidTestSuite> =
+    dslServices.domainObjectContainer(AndroidTestSuite::class.java) { name ->
+      if (checkTestSuiteContainerSupported("androidTestSuites", allowDynamicFeature = false)) {
+        checkAndroidTestSuiteName(name)
+      }
+      dslServices.newDecoratedInstance(AndroidTestSuiteImpl::class.java, name, dslServices)
     }
 
   // (Implementing interface for kotlin)
@@ -212,23 +239,48 @@ abstract class TestOptions @Inject constructor(private val dslServices: DslServi
         BackupAgpTestSuiteImpl::class.java,
         enabled = dslServices.projectOptions.get(BooleanOption.ENABLE_BACKUP_TEST) && isBackupTestSupported(),
       )
+      addSuitesFrom(
+        unitTestSuites,
+        "unit",
+        UnitAgpTestSuiteImpl::class.java,
+        enabled = dslServices.projectOptions.get(BooleanOption.TEST_SUITE_SUPPORT) && dslServices.projectType != ProjectType.TEST,
+      )
+      addSuitesFrom(
+        robolectricTests,
+        "robolectric",
+        RobolectricAgpTestSuiteImpl::class.java,
+        enabled = dslServices.projectOptions.get(BooleanOption.TEST_SUITE_SUPPORT) && dslServices.projectType != ProjectType.TEST,
+      )
+      addSuitesFrom(
+        androidTestSuites,
+        "android",
+        AndroidAgpTestSuiteImpl::class.java,
+        enabled =
+          dslServices.projectOptions.get(BooleanOption.TEST_SUITE_SUPPORT) &&
+            dslServices.projectType != ProjectType.TEST &&
+            dslServices.projectType != ProjectType.DYNAMIC_FEATURE,
+        shouldBridge = { AndroidTestSuiteImpl.isValidSuiteName(it.name) },
+      )
     }
 
   @Suppress("DEPRECATION") override val customSuites: NamedDomainObjectContainer<AgpTestSuite> = suites
 
   /**
-   * Realizes suites registered in [source] so factory validation checks always run, and when [enabled], adds an [implClass] suite to this
-   * container unless a suite with the same name already exists.
+   * Realizes suites registered in [source] so factory validation checks always run, and when [enabled] and [shouldBridge] allow, adds an
+   * [implClass] suite to this container unless a suite with the same name already exists. Removing a suite from [source] removes its
+   * bridged counterpart.
    */
   private fun <T : Any> NamedDomainObjectContainer<AgpTestSuite>.addSuitesFrom(
     source: NamedDomainObjectContainer<T>,
     kind: String,
     implClass: Class<out AgpTestSuite>,
     enabled: Boolean,
+    shouldBridge: (T) -> Boolean = { true },
   ) {
+    val bridgedBySource = IdentityHashMap<T, AgpTestSuite>()
     @Suppress("EagerGradleConfiguration") // Realizes registered suites so flag checks run and enabled suites are bridged into customSuites.
     source.all { suite ->
-      if (!enabled) return@all
+      if (!enabled || !shouldBridge(suite)) return@all
       val name = source.namer.determineName(suite)
       if (name in names) {
         dslServices.issueReporter.reportError(
@@ -237,7 +289,15 @@ abstract class TestOptions @Inject constructor(private val dslServices: DslServi
             "Choose a unique name for each test suite.",
         )
       } else {
-        add(dslServices.newInstance(implClass, suite, dslServices))
+        val agpTestSuite = dslServices.newInstance(implClass, suite, dslServices)
+        bridgedBySource[suite] = agpTestSuite
+        add(agpTestSuite)
+      }
+    }
+    source.whenObjectRemoved { suite ->
+      val bridged = bridgedBySource.remove(suite) ?: return@whenObjectRemoved
+      if (findByName(bridged.name) === bridged) {
+        remove(bridged)
       }
     }
   }
@@ -265,6 +325,46 @@ abstract class TestOptions @Inject constructor(private val dslServices: DslServi
         IssueReporter.Type.GENERIC,
         "Automated Backup and Restore Testing is only supported in application modules ('com.android.application'). " +
           "Move this backup test suite to an application module.",
+      )
+    }
+  }
+
+  /** Reports an error and returns false if the test suites of [containerName] cannot be used in this module. */
+  private fun checkTestSuiteContainerSupported(containerName: String, allowDynamicFeature: Boolean = true): Boolean {
+    if (!allowDynamicFeature && dslServices.projectType == ProjectType.DYNAMIC_FEATURE) {
+      dslServices.issueReporter.reportError(
+        IssueReporter.Type.GENERIC,
+        "testOptions.$containerName is not supported in dynamic feature modules ('com.android.dynamic-feature').",
+      )
+      return false
+    }
+    if (dslServices.projectType == ProjectType.TEST) {
+      dslServices.issueReporter.reportError(
+        IssueReporter.Type.GENERIC,
+        "testOptions.$containerName is not supported in test modules ('com.android.test'). " +
+          "Declare the test suite in the module under test.",
+      )
+      return false
+    }
+    if (!dslServices.projectOptions.get(BooleanOption.TEST_SUITE_SUPPORT)) {
+      dslServices.issueReporter.reportError(
+        IssueReporter.Type.TEST_SUITE_SUPPORT_EXPERIMENTAL,
+        "Test suites are an experimental feature. To use testOptions.$containerName, " +
+          "add '${BooleanOption.TEST_SUITE_SUPPORT.propertyName}=true' to your gradle.properties file.",
+      )
+      return false
+    }
+    return true
+  }
+
+  /** Reports an error if [name] cannot be used in the test application ID of an Android test suite. */
+  private fun checkAndroidTestSuiteName(name: String) {
+    if (!AndroidTestSuiteImpl.isValidSuiteName(name)) {
+      val idTemplate = if (dslServices.projectType == ProjectType.LIBRARY) "<namespace>.test.$name" else "<tested applicationId>.test.$name"
+      dslServices.issueReporter.reportError(
+        IssueReporter.Type.GENERIC,
+        "Android test suite name '$name' is not a valid package name segment. It is used in the test application ID " +
+          "'$idTemplate', so it must start with a letter and contain only letters, digits and '_'.",
       )
     }
   }

@@ -32,6 +32,7 @@ import com.android.build.gradle.internal.component.VariantCreationConfig
 import com.android.build.gradle.internal.core.dsl.MultiVariantComponentDslInfo
 import com.android.build.gradle.internal.core.dsl.VariantDslInfo
 import com.android.build.gradle.internal.core.dsl.impl.getInstrumentationRunner
+import com.android.build.gradle.internal.dsl.AndroidAgpTestSuiteImpl
 import com.android.build.gradle.internal.dsl.BackupAgpTestSuiteImpl
 import com.android.build.gradle.internal.dsl.TestSuiteHostJarSpecImpl
 import com.android.build.gradle.internal.manifest.ManifestDataProvider
@@ -46,6 +47,8 @@ import com.android.build.gradle.internal.testsuites.impl.TestSuiteBuilderImpl
 import com.android.build.gradle.internal.variant.VariantComponentInfo
 import com.android.builder.dexing.DexingType
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import org.gradle.api.logging.Logging
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.api.tasks.testing.Test
@@ -138,9 +141,15 @@ internal constructor(
     if (_testSuite is BackupAgpTestSuiteImpl) {
       return variantServices.provider { "androidx.test.backup.BackupRestoreTestRunner" }
     }
+    val manifestDataProv = manifestDataProviderBuilder(source.manifestFile)
+    // Android test suites resolve their runner from instrumentationRunner.className,
+    // then the suite manifest's <instrumentation android:name>, then AndroidJUnitRunner,
+    // without falling back to defaultConfig or flavor runners.
+    if (_testSuite is AndroidAgpTestSuiteImpl) {
+      return androidTestSuiteInstrumentationRunner(_testSuite, manifestDataProv)
+    }
     val dslInfo = testedVariantComponent.variantDslInfo
     val variant = testedVariantComponent.variant
-    val manifestDataProv = manifestDataProviderBuilder(source.manifestFile)
     val productFlavors = (dslInfo as? MultiVariantComponentDslInfo)?.productFlavorList.orEmpty()
     val dexingType = (variant as? ApplicationCreationConfig)?.dexing?.dexingType ?: DexingType.MONO_DEX
     val fallbackRunner = getInstrumentationRunner(productFlavors, defaultConfig, manifestDataProv, dexingType, variantServices)
@@ -151,14 +160,91 @@ internal constructor(
       .orElse(fallbackRunner)
   }
 
+  /**
+   * Resolves the instrumentation runner for an `androidTestSuites` suite in order of precedence:
+   * 1. `instrumentationRunner.className` (logs a warning if the suite manifest declares a different runner)
+   * 2. `<instrumentation android:name>` in the suite's `AndroidManifest.xml`
+   * 3. The Variant API `junitEngineSpec` property [INSTRUMENTATION_RUNNER_CLASS_KEY]
+   * 4. [AndroidAgpTestSuiteImpl.DEFAULT_INSTRUMENTATION_RUNNER]
+   *
+   * Unlike custom suites, `defaultConfig` and flavor runners are not used.
+   */
+  private fun androidTestSuiteInstrumentationRunner(
+    suite: AndroidAgpTestSuiteImpl,
+    manifestDataProv: ManifestDataProvider,
+  ): Provider<String> {
+    val manifestRunner = manifestDataProv.manifestData.map { it.instrumentationRunner.orEmpty() }.filter { it.isNotBlank() }
+    val dslRunner = suite.androidTestSuite.instrumentationRunner.className?.trim()?.takeIf { it.isNotEmpty() }
+    if (dslRunner == null) {
+      return manifestRunner
+        .orElse(engineInputProperty(INSTRUMENTATION_RUNNER_CLASS_KEY))
+        .orElse(AndroidAgpTestSuiteImpl.DEFAULT_INSTRUMENTATION_RUNNER)
+    }
+    // The lambda must not capture this object, which the configuration cache cannot store.
+    val suiteName = _name
+    val manifestLocation = manifestDataProv.manifestLocation
+    val mismatchReported = runnerMismatchReported
+    return manifestRunner
+      .map { manifestValue ->
+        if (manifestValue != dslRunner && mismatchReported.compareAndSet(false, true)) {
+          // Logged rather than reported as a sync issue, because the manifest is read lazily, after configuration.
+          Logging.getLogger(TestSuiteImpl::class.java)
+            .warn(
+              "Test suite '$suiteName' sets instrumentationRunner.className to '$dslRunner', which overrides " +
+                "'$manifestValue' declared by <instrumentation android:name> in $manifestLocation."
+            )
+        }
+        dslRunner
+      }
+      .orElse(dslRunner)
+  }
+
+  private val runnerMismatchReported = AtomicBoolean(false)
+
   override val testApplicationId: Provider<String>
-    get() = engineInputProperty(TEST_PACKAGE_ID_KEY).orElse(testedVariant.applicationId.map { "$it.test" })
+    get() = engineInputProperty(TEST_PACKAGE_ID_KEY).orElse(defaultTestApplicationId)
+
+  /**
+   * `<tested applicationId>.test` for custom suites. An `androidTestSuites` suite gets its own ID, `<tested applicationId>.test.<suite>`,
+   * or `<namespace>.test.<suite>` for libraries, so that its test APK does not replace the test APK of another suite on the device.
+   */
+  private val defaultTestApplicationId: Provider<String>
+    get() =
+      if (_testSuite is AndroidAgpTestSuiteImpl) {
+        // The lambda must not capture this object, which the configuration cache cannot store.
+        val suiteName = _name
+        (if (testedVariant.componentType.isAar) testedVariant.namespace else testedVariant.applicationId).map { "$it.test.$suiteName" }
+      } else {
+        testedVariant.applicationId.map { "$it.test" }
+      }
 
   override val instrumentationTargetPackageId: Provider<String>
     get() =
       engineInputProperty(INSTRUMENTATION_TARGET_PACKAGE_ID_KEY)
         // A library has no APK of its own, so its test APK instruments itself.
         .orElse(if (testedVariant.componentType.isAar) testApplicationId else testedVariant.applicationId)
+
+  // The lambdas below must not capture `this` (`_testSuite`, `global`), which the configuration cache cannot store.
+  override val instrumentationRunnerArguments: Provider<Map<String, String>>
+    get() {
+      val runnerArgs = (_testSuite as? AndroidAgpTestSuiteImpl)?.androidTestSuite?.instrumentationRunner?.arguments?.toMap() ?: emptyMap()
+      return variantServices.provider { runnerArgs }
+    }
+
+  override val androidTestExecution: Provider<String>
+    get() {
+      val execution =
+        if (_testSuite is AndroidAgpTestSuiteImpl) _testSuite.androidTestSuite.execution else global.androidTestOptions.execution
+      return variantServices.provider { execution }
+    }
+
+  override val animationsDisabled: Provider<Boolean>
+    get() {
+      val animations =
+        if (_testSuite is AndroidAgpTestSuiteImpl) _testSuite.androidTestSuite.animationsDisabled
+        else global.androidTestOptions.animationsDisabled
+      return variantServices.provider { animations }
+    }
 
   private fun engineInputProperty(key: String): Provider<String> = _junitEngineSpec.inputProperties.getting(key).filter { it.isNotBlank() }
 

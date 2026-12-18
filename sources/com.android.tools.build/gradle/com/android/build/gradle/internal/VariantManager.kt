@@ -108,7 +108,9 @@ import com.android.build.gradle.internal.testsuites.DEFAULT_RESERVED_SUITE_NAMES
 import com.android.build.gradle.internal.testsuites.TestSuiteSourceCreationConfig
 import com.android.build.gradle.internal.testsuites.impl.TestSuiteBuilderImpl
 import com.android.build.gradle.internal.testsuites.impl.TestSuiteDependenciesBuilder
+import com.android.build.gradle.internal.testsuites.validateRobolectricTestSuites
 import com.android.build.gradle.internal.testsuites.validateTestSuiteSourceSetNames
+import com.android.build.gradle.internal.testsuites.validateTestSuiteTargetVariants
 import com.android.build.gradle.internal.variant.ComponentInfo
 import com.android.build.gradle.internal.variant.DimensionCombination
 import com.android.build.gradle.internal.variant.DimensionCombinator
@@ -234,6 +236,12 @@ class VariantManager<
       reservedNames = computeReservedTestSuiteNames(variants),
       projectDirectory = project.projectDir,
     )
+    validateTestSuiteTargetVariants(
+      suites = dslExtension.testOptions.customSuites,
+      variantNames = variants.mapTo(mutableSetOf()) { computeName(it, variantFactory.componentType) },
+      issueReporter = projectServices.issueReporter,
+    )
+    validateRobolectricTestSuites(dslExtension.testOptions.customSuites, projectServices.issueReporter)
 
     val globalConfig = GlobalVariantBuilderConfigImpl(dslExtension)
 
