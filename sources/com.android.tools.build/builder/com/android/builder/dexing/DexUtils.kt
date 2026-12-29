@@ -26,6 +26,34 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import kotlin.streams.toList
 
+// AGP's own ClassLoader loads DexUtilsKt directly (outside the isolated R8 ClassLoader, where R8 is not on the classpath), so nothing in
+// this file may reference com.android.tools.r8.*. That is why getDexOutputRelativePath and getGlobalSyntheticOutputRelativePath live here
+// rather than on DexFilePerClassFile (whose DexOutputMode superinterface references R8's OutputMode).
+
+const val globalSyntheticsFileExtension = ".globals"
+
+/**
+ * Returns the Unix-style relative path of the *dex* output file under the output directory or jar after D8 processes the class file with
+ * the given relative path in dex-file-per-class-file mode (`DexFilePerClassFile`).
+ *
+ * (If the given relative path is not in Unix style, it will be converted to that first.)
+ */
+fun getDexOutputRelativePath(classFileRelativePath: String): String {
+  check(classFileRelativePath.endsWith(SdkConstants.DOT_CLASS)) { "Expected .class file but found: $classFileRelativePath" }
+  return File(classFileRelativePath).invariantSeparatorsPath.removeSuffix(SdkConstants.DOT_CLASS) + SdkConstants.DOT_DEX
+}
+
+/**
+ * Returns the Unix-style relative path of the *global synthetic* output file under the output directory or jar after D8 processes the class
+ * file with the given relative path in dex-file-per-class-file mode (`DexFilePerClassFile`).
+ *
+ * (If the given relative path is not in Unix style, it will be converted to that first.)
+ */
+fun getGlobalSyntheticOutputRelativePath(classFileRelativePath: String): String {
+  check(classFileRelativePath.endsWith(SdkConstants.DOT_CLASS)) { "Expected .class file but found: $classFileRelativePath" }
+  return File(classFileRelativePath).invariantSeparatorsPath.removeSuffix(SdkConstants.DOT_CLASS) + globalSyntheticsFileExtension
+}
+
 /** Returns `true` if the given file's extension is `.jar`, ignoring case. It may or may not exist. */
 val isJarFile: (File) -> Boolean = { it.path.endsWith(SdkConstants.DOT_JAR, ignoreCase = true) }
 

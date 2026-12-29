@@ -866,7 +866,7 @@ class AvdManagerCli extends CommandLineParser {
                 // Start with the default values, then overlay the selected hardware.
                 hardwareConfig = defaultHardwareConfig();
                 hardwareConfig.putAll(HardwareProperties.getHardwareProperties(device));
-                EmulatedProperties.restrictDefaultRamSize(hardwareConfig);
+                EmulatedProperties.restrictDefaultRamSize(hardwareConfig, device);
             } else {
                 try {
                     // Take the generic hardware config, possibly customized by the user

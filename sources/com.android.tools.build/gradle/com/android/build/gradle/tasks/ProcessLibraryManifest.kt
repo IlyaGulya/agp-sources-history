@@ -136,10 +136,12 @@ abstract class ProcessLibraryManifest : ManifestProcessorTask() {
 
   abstract class ProcessLibWorkAction : ProfileAwareWorkAction<ProcessLibParams>() {
     override fun run() {
-      val optionalFeatures: Collection<ManifestMerger2.Invoker.Feature> = emptyList()
-      if (parameters.disableMinSdkVersionCheck.get()) {
-        optionalFeatures.plus(ManifestMerger2.Invoker.Feature.DISABLE_MINSDKLIBRARY_CHECK)
-      }
+      val optionalFeatures =
+        if (parameters.disableMinSdkVersionCheck.get()) {
+          listOf(ManifestMerger2.Invoker.Feature.DISABLE_MINSDKLIBRARY_CHECK)
+        } else {
+          emptyList()
+        }
       val mergingReport =
         mergeManifests(
           parameters.mainManifest.asFile.get(),

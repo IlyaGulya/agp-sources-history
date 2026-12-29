@@ -458,7 +458,11 @@ public class DeviceParser {
                 checkAndSetIfRound(mBootProp[0], mBootProp[1]);
                 mBootProp = null;
             } else if (DeviceSchema.NODE_SKIN.equals(localName)) {
-                String path = getString(mStringAccumulator).replace('/', File.separatorChar);
+                String rawPath = getString(mStringAccumulator);
+                if (!isValidSkinPath(rawPath)) {
+                    throw new SAXException("Invalid skin path: " + rawPath);
+                }
+                String path = rawPath.replace('/', File.separatorChar);
                 mHardware.setSkinFile(new File(path));
             }
         }
@@ -623,6 +627,49 @@ public class DeviceParser {
             }
             return XmlUtils.createSaxParser(sParserFactory);
         }
+    }
+
+    /**
+     * Returns false for skin paths containing NUL bytes, UNC or Windows device prefixes (two
+     * leading forward or back slashes), Windows drive-relative prefixes (an ASCII drive letter and
+     * colon, optionally after a single leading slash, not immediately followed by a separator), or
+     * {@code ..} segments under either separator. Checked on the raw XML text before {@link File}
+     * collapses repeated slashes on POSIX. Relative skin names, {@code _no_skin}, empty paths, and
+     * local absolute custom skin paths remain valid.
+     */
+    static boolean isValidSkinPath(@NonNull String path) {
+        if (path.indexOf('\0') >= 0) {
+            return false;
+        }
+        int length = path.length();
+        if (length >= 2 && isPathSeparator(path.charAt(0)) && isPathSeparator(path.charAt(1))) {
+            return false;
+        }
+        int driveStart = (length > 0 && isPathSeparator(path.charAt(0))) ? 1 : 0;
+        if (length - driveStart >= 2
+                && isAsciiLetter(path.charAt(driveStart))
+                && path.charAt(driveStart + 1) == ':'
+                && (length - driveStart < 3 || !isPathSeparator(path.charAt(driveStart + 2)))) {
+            return false;
+        }
+        int start = 0;
+        for (int i = 0; i <= length; i++) {
+            if (i == length || isPathSeparator(path.charAt(i))) {
+                if (i - start == 2 && path.charAt(start) == '.' && path.charAt(start + 1) == '.') {
+                    return false;
+                }
+                start = i + 1;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    private static boolean isPathSeparator(char c) {
+        return c == '/' || c == '\\';
     }
 }
 

@@ -416,6 +416,7 @@ const SourceViewApp = {
     toggleVariantDropdown() {
         const isHidden = this.elements.variantFiltersDropdown.classList.contains('hidden');
         if (isHidden) {
+            Tooltip.hide();
             this.elements.variantFiltersDropdown.classList.remove('hidden');
             this.elements.variantFilterBtn.setAttribute('aria-expanded', 'true');
 
@@ -441,7 +442,7 @@ const SourceViewApp = {
                 if (!this.elements.variantFiltersDropdown.classList.contains('hidden')) {
                     this.elements.variantFiltersDropdown.classList.add('hidden');
                     this.elements.variantFilterBtn.setAttribute('aria-expanded', 'false');
-                    this.elements.variantFilterBtn.focus();
+                    Tooltip.focusWithoutTooltip(this.elements.variantFilterBtn);
                 } else if (this.elements.srcSearchWrapper && this.elements.srcSearchWrapper.classList.contains('expanded')) {
                     this.collapseSearchUI(true);
                     this.elements.srcSearchRevealBtn.focus();

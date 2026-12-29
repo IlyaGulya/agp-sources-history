@@ -75,12 +75,11 @@ abstract class BuildAnalyzerConfiguratorService : BuildService<BuildServiceParam
 
     val taskCategoryConverter = HelpfulEnumConverter(TaskCategory::class.java)
     project.gradle.taskGraph.whenReady { taskGraph ->
-      val outputFileToTasksMap = mutableMapOf<String, MutableList<String>>()
       val taskNameToTaskInfoMap = mutableMapOf<String, AndroidGradlePluginAttributionData.TaskInfo>()
 
       if (isProjectIsolationActive.not()) {
         // Accessing all tasks is not supported in project isolation mode
-        collectAllTaskInfo(taskGraph, outputFileToTasksMap, taskNameToTaskInfoMap, taskCategoryConverter)
+        collectAllTaskInfo(taskGraph, taskNameToTaskInfoMap, taskCategoryConverter)
       }
 
       val buildscriptDependenciesInfo =
@@ -90,7 +89,6 @@ abstract class BuildAnalyzerConfiguratorService : BuildService<BuildServiceParam
         } else emptyList()
 
       parameters.attributionFileLocation.set(attributionFileLocation)
-      parameters.tasksSharingOutputs.set(outputFileToTasksMap.filter { it.value.size > 1 })
       parameters.javaInfo.set(
         AndroidGradlePluginAttributionData.JavaInfo(
           version = System.getProperty("java.version") ?: "",
@@ -117,15 +115,10 @@ abstract class BuildAnalyzerConfiguratorService : BuildService<BuildServiceParam
 
   private fun collectAllTaskInfo(
     taskGraph: TaskExecutionGraph,
-    outputFileToTasksMap: MutableMap<String, MutableList<String>>,
     taskNameToTaskInfoMap: MutableMap<String, AndroidGradlePluginAttributionData.TaskInfo>,
     taskCategoryConverter: HelpfulEnumConverter<TaskCategory>,
   ) {
     taskGraph.allTasks.forEach { task ->
-      task.outputs.files.forEach { outputFile ->
-        outputFileToTasksMap.computeIfAbsent(outputFile.absolutePath) { ArrayList() }.add(task.path)
-      }
-
       val taskCategoryInfo =
         if (task::class.java.isAnnotationPresent(BuildAnalyzer::class.java)) {
           val annotation = task::class.java.getAnnotation(BuildAnalyzer::class.java)

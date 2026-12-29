@@ -41,7 +41,6 @@ import com.android.build.gradle.internal.services.Aapt2ThreadPoolBuildService
 import com.android.build.gradle.internal.services.DslServices
 import com.android.build.gradle.internal.services.SymbolTableBuildService
 import com.android.build.gradle.internal.tasks.MergeCompressedJavaResTask
-import com.android.build.gradle.internal.tasks.MergeJavaResourcesGlobalTask
 import com.android.build.gradle.internal.tasks.factory.TaskCreationAction
 import com.android.build.gradle.options.BooleanOption
 import com.android.build.gradle.tasks.FusedLibraryBundleAar
@@ -224,13 +223,8 @@ constructor(
   }
 
   override fun createTasks(project: Project) {
-    configureTransformsForFusedLibrary(project, projectServices)
-    val mergeJavaResTask =
-      if (projectServices.projectOptions[BooleanOption.ENABLE_JAVA_RESOURCE_OPTIMIZATIONS]) {
-        MergeCompressedJavaResTask.FusedLibraryCreationAction(variantScope)
-      } else {
-        MergeJavaResourcesGlobalTask.FusedLibraryCreationAction(variantScope)
-      }
+    configureTransformsForFusedLibrary(project, projectServices, variantScope.packaging.resources)
+    val mergeJavaResTask = MergeCompressedJavaResTask.FusedLibraryCreationAction(variantScope)
     createTasks(
       project,
       variantScope.artifacts,

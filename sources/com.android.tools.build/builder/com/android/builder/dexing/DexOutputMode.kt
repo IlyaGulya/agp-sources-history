@@ -16,9 +16,7 @@
 
 package com.android.builder.dexing
 
-import com.android.SdkConstants
 import com.android.tools.r8.OutputMode
-import java.io.File
 
 /** Output mode for dexing. */
 interface DexOutputMode {
@@ -41,28 +39,6 @@ object DexFilePerClassFile : DexOutputMode {
 
   override val outputMode
     get() = OutputMode.DexFilePerClassFile
-
-  /**
-   * Returns the Unix-style relative path of the *dex* output file under the output directory or jar after D8 processes the class file with
-   * the given relative path.
-   *
-   * (If the given relative path is not in Unix style, it will be converted to that first.)
-   */
-  fun getDexOutputRelativePath(classFileRelativePath: String): String {
-    check(classFileRelativePath.endsWith(SdkConstants.DOT_CLASS)) { "Expected .class file but found: $classFileRelativePath" }
-    return File(classFileRelativePath).invariantSeparatorsPath.removeSuffix(SdkConstants.DOT_CLASS) + SdkConstants.DOT_DEX
-  }
-
-  /**
-   * Returns the Unix-style relative path of the *global synthetic* output file under the output directory or jar after D8 processes the
-   * class file with the given relative path.
-   *
-   * (If the given relative path is not in Unix style, it will be converted to that first.)
-   */
-  fun getGlobalSyntheticOutputRelativePath(classFileRelativePath: String): String {
-    check(classFileRelativePath.endsWith(SdkConstants.DOT_CLASS)) { "Expected .class file but found: $classFileRelativePath" }
-    return File(classFileRelativePath).invariantSeparatorsPath.removeSuffix(SdkConstants.DOT_CLASS) + globalSyntheticsFileExtension
-  }
 }
 
 object DexIndexed : DexOutputMode {

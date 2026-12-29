@@ -37,13 +37,19 @@ import com.android.xml.AndroidManifest;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
+import org.w3c.dom.NamedNodeMap;
+import org.w3c.dom.Node;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
+import java.util.List;
 
 /**
  * Model for the manifest file merging activities.
@@ -170,6 +176,396 @@ public class ManifestModel implements DocumentModel<ManifestModel.NodeTypes> {
                         return Strings.isNullOrEmpty(key) ? null : key;
                     }
                     return DEFAULT_NAME_ATTRIBUTE_RESOLVER.getKey(element);
+                }
+            };
+
+    private static final String PRV_ANDROID_URI = "http://schemas.android.com/apk/prv/res/android";
+
+    private static final ImmutableSet<String> KNOWN_MEMORY_BUDGET_ANDROID_ATTRS =
+            ImmutableSet.of(
+                    "maxMb",
+                    "state",
+                    "feature",
+                    "additionalBytesPerDisplayPixel",
+                    "additionalMbPerDensity",
+                    "maxDeviceRamMb",
+                    FeatureFlag.ATTRIBUTE_NAME);
+
+    /**
+     * Root-element {@code userData} keys holding the {@link
+     * ManifestSystemProperty.Document#PACKAGE} override and configured namespace for an {@link
+     * XmlDocument}. Keeping them on the root element preserves {@code override -> DOM package ->
+     * namespace} precedence even if DOM {@code package} changes mid-merge, so {@link
+     * XmlNode.NodeKey#fromXml}, {@code nodeIdOf}, and {@link XmlElement#getId} share one source of
+     * truth.
+     */
+    static final String PROCESS_PACKAGE_OVERRIDE_USER_DATA_KEY =
+            ManifestModel.class.getName() + ".processPackageOverride";
+
+    static final String PROCESS_PACKAGE_NAMESPACE_USER_DATA_KEY =
+            ManifestModel.class.getName() + ".processPackageNamespace";
+
+    @Nullable
+    private static String concretePackage(@Nullable Object value) {
+        if (!(value instanceof String)) {
+            return null;
+        }
+        String pkg = (String) value;
+        return Strings.isNullOrEmpty(pkg) || PlaceholderHandler.isPlaceHolder(pkg) ? null : pkg;
+    }
+
+    /**
+     * Attaches a fallback process-package namespace onto {@code document}'s root element for
+     * namespace-only merged manifests loaded without {@link XmlDocument} (such as Lint reading a
+     * merged manifest from disk). Existing package overrides and DOM {@code package} attributes
+     * still take precedence.
+     */
+    public static void setProcessPackageNamespace(
+            @NotNull Document document, @Nullable String namespace) {
+        Element root = document.getDocumentElement();
+        if (root != null) {
+            setRootPackageUserData(root, PROCESS_PACKAGE_NAMESPACE_USER_DATA_KEY, namespace);
+        }
+    }
+
+    static void setRootPackageUserData(
+            @NotNull Element root, @NotNull String key, @Nullable String value) {
+        String concrete = concretePackage(value);
+        if (concrete != null || root.getUserData(key) != null) {
+            root.setUserData(
+                    key, concrete, concrete != null ? XmlElement.COPYING_USER_DATA_HANDLER : null);
+        }
+    }
+
+    /**
+     * Returns the effective process package for {@code element}'s document using {@code override ->
+     * DOM package -> namespace} precedence, or {@code null} when none is concrete.
+     */
+    @Nullable
+    public static String getEffectiveProcessPackage(@NotNull Element element) {
+        Document document = element.getOwnerDocument();
+        if (document == null) {
+            return null;
+        }
+        Element root = document.getDocumentElement();
+        if (root == null) {
+            return null;
+        }
+        String overridePkg =
+                concretePackage(root.getUserData(PROCESS_PACKAGE_OVERRIDE_USER_DATA_KEY));
+        if (overridePkg != null) {
+            return overridePkg;
+        }
+        String domPkg = concretePackage(root.getAttribute(ATTR_PACKAGE));
+        if (domPkg != null) {
+            return domPkg;
+        }
+        return concretePackage(root.getUserData(PROCESS_PACKAGE_NAMESPACE_USER_DATA_KEY));
+    }
+
+    /**
+     * Resolves a {@code <process>} element's canonical merge key in a package-independent form for
+     * the app's own processes: omitted {@code android:process} and the effective package itself map
+     * to {@code "<default>"}, {@code ':'}-prefixed names keep their suffix (e.g. {@code
+     * ":worker"}), and {@code "<effectivePackage>:<suffix>"} collapses to {@code ":<suffix>"}.
+     * Keeping app-local keys independent of the package string matches Android's {@code
+     * ParsedProcessUtils} equivalence without drifting when {@code <manifest package="...">}
+     * changes during a merge.
+     */
+    @NotNull
+    static String resolveProcessKey(@NotNull Element element) {
+        return resolveProcessKey(element, getEffectiveProcessPackage(element));
+    }
+
+    @NotNull
+    private static String resolveProcessKey(
+            @NotNull Element element, @Nullable String effectivePackage) {
+        return normalizeProcessKey(
+                element.getAttributeNS(ANDROID_URI, SdkConstants.ATTR_PROCESS), effectivePackage);
+    }
+
+    @NotNull
+    private static String normalizeProcessKey(
+            @Nullable String processName, @Nullable String effectivePackage) {
+        if (Strings.isNullOrEmpty(processName)) {
+            return "<default>";
+        }
+        if (processName.startsWith(":")) {
+            return processName;
+        }
+        if (effectivePackage != null) {
+            if (processName.equals(effectivePackage)) {
+                return "<default>";
+            }
+            if (processName.startsWith(effectivePackage + ":")) {
+                return processName.substring(effectivePackage.length());
+            }
+        }
+        return processName;
+    }
+
+    /**
+     * Resolves a {@code <process>} element's {@link XmlNode.NodeKey} against an explicit effective
+     * package, for callers such as Lint's {@code BlameFile} that parse namespace-only source
+     * manifests without {@link XmlDocument} userData.
+     */
+    @NotNull
+    public static XmlNode.NodeKey resolveProcessNodeKey(
+            @NotNull Element element, @Nullable String effectivePackage) {
+        return resolveProcessNodeKey(
+                element,
+                element.getAttributeNS(ANDROID_URI, SdkConstants.ATTR_PROCESS),
+                effectivePackage);
+    }
+
+    /**
+     * Resolves a {@code <process>} element's {@link XmlNode.NodeKey} using an explicit process name
+     * string (for example after expanding source placeholders in Lint's {@code BlameFile}) against
+     * an explicit effective package.
+     */
+    @NotNull
+    public static XmlNode.NodeKey resolveProcessNodeKey(
+            @NotNull Element element,
+            @Nullable String processName,
+            @Nullable String effectivePackage) {
+        String key =
+                isRemoveAllOperation(element)
+                        ? null
+                        : normalizeProcessKey(processName, concretePackage(effectivePackage));
+        return NodeKeys.nodeIdOf(element, key);
+    }
+
+    /**
+     * Parsed selector dimensions and platform SDK tier for a {@code <memory-budget>} element.
+     * Matches Android's {@code MemoryBudgetInfo.addBudget}, {@code MemoryBudgetParseUtils}, and
+     * {@code aapt2}'s {@code CorrectlyOrderedMemoryBudgets} shadowing rules.
+     */
+    static final class MemoryBudgetSelector {
+        private static final int MIN_SDK_BASELINE = 0;
+        private static final int MIN_SDK_RAM_TIERS = 1;
+        private static final int MIN_SDK_FUTURE = 2;
+
+        @NotNull private final String canonicalState;
+        @Nullable private final Integer stateRank;
+        @NotNull private final String canonicalFeature;
+        @NotNull private final String canonicalRam;
+        @Nullable private final Long ramLimit;
+        private final int minSdkTier;
+        @NotNull private final ImmutableList<String> unknownAndroidAttrs;
+
+        private MemoryBudgetSelector(
+                @NotNull String canonicalState,
+                @Nullable Integer stateRank,
+                @NotNull String canonicalFeature,
+                @NotNull String canonicalRam,
+                @Nullable Long ramLimit,
+                int minSdkTier,
+                @NotNull ImmutableList<String> unknownAndroidAttrs) {
+            this.canonicalState = canonicalState;
+            this.stateRank = stateRank;
+            this.canonicalFeature = canonicalFeature;
+            this.canonicalRam = canonicalRam;
+            this.ramLimit = ramLimit;
+            this.minSdkTier = minSdkTier;
+            this.unknownAndroidAttrs = unknownAndroidAttrs;
+        }
+
+        @NotNull
+        static MemoryBudgetSelector fromElement(@NotNull Element element) {
+            String rawState = element.getAttributeNS(ANDROID_URI, "state");
+            String canonicalState;
+            Integer stateRank;
+            if (Strings.isNullOrEmpty(rawState)
+                    || "foreground".equals(rawState)
+                    || "100".equals(rawState)) {
+                canonicalState = "foreground";
+                stateRank = 0;
+            } else if ("perceptible".equals(rawState) || "200".equals(rawState)) {
+                canonicalState = "perceptible";
+                stateRank = 1;
+            } else if ("background".equals(rawState) || "300".equals(rawState)) {
+                canonicalState = "background";
+                stateRank = 2;
+            } else {
+                canonicalState = rawState;
+                stateRank = null;
+            }
+
+            String rawFeature = element.getAttributeNS(ANDROID_URI, "feature");
+            String canonicalFeature;
+            if (Strings.isNullOrEmpty(rawFeature)
+                    || "unspecified".equals(rawFeature)
+                    || "0".equals(rawFeature)) {
+                canonicalFeature = "unspecified";
+            } else if ("automotive".equals(rawFeature) || "1".equals(rawFeature)) {
+                canonicalFeature = "automotive";
+            } else if ("leanback".equals(rawFeature) || "2".equals(rawFeature)) {
+                canonicalFeature = "leanback";
+            } else if ("watch".equals(rawFeature) || "3".equals(rawFeature)) {
+                canonicalFeature = "watch";
+            } else if ("pc".equals(rawFeature) || "4".equals(rawFeature)) {
+                canonicalFeature = "pc";
+            } else if ("xr".equals(rawFeature) || "5".equals(rawFeature)) {
+                canonicalFeature = "xr";
+            } else if ("xr_peripheral".equals(rawFeature) || "6".equals(rawFeature)) {
+                canonicalFeature = "xr_peripheral";
+            } else {
+                canonicalFeature = rawFeature;
+            }
+
+            // Distinguish omitted maxDeviceRamMb (baseline SDK) from explicit maxDeviceRamMb="0"
+            // (which older platforms without RAM-tier support ignore to fall back to baseline).
+            String rawRam = element.getAttributeNS(ANDROID_URI, "maxDeviceRamMb");
+            boolean hasMaxDeviceRamMb = !Strings.isNullOrEmpty(rawRam);
+            String canonicalRam;
+            Long ramLimit;
+            if (!hasMaxDeviceRamMb) {
+                canonicalRam = "<none>";
+                ramLimit = Long.MAX_VALUE;
+            } else {
+                Long parsedRam = parseNonNegativeRamMb(rawRam);
+                if (parsedRam != null) {
+                    canonicalRam = Long.toString(parsedRam);
+                    ramLimit = parsedRam == 0L ? Long.MAX_VALUE : parsedRam;
+                } else {
+                    canonicalRam = rawRam;
+                    ramLimit = null;
+                }
+            }
+
+            List<String> unknownAttrs = new ArrayList<>();
+            NamedNodeMap attributes = element.getAttributes();
+            for (int i = 0; i < attributes.getLength(); i++) {
+                Node attr = attributes.item(i);
+                String ns = attr.getNamespaceURI();
+                if (!ANDROID_URI.equals(ns) && !PRV_ANDROID_URI.equals(ns)) {
+                    continue;
+                }
+                String localName = attr.getLocalName();
+                if (localName != null
+                        && (!ANDROID_URI.equals(ns)
+                                || !KNOWN_MEMORY_BUDGET_ANDROID_ATTRS.contains(localName))) {
+                    String prefix = PRV_ANDROID_URI.equals(ns) ? "prv:" : "";
+                    unknownAttrs.add(prefix + localName + "=" + attr.getNodeValue());
+                }
+            }
+            Collections.sort(unknownAttrs);
+
+            int minSdkTier =
+                    !unknownAttrs.isEmpty()
+                            ? MIN_SDK_FUTURE
+                            : hasMaxDeviceRamMb ? MIN_SDK_RAM_TIERS : MIN_SDK_BASELINE;
+
+            return new MemoryBudgetSelector(
+                    canonicalState,
+                    stateRank,
+                    canonicalFeature,
+                    canonicalRam,
+                    ramLimit,
+                    minSdkTier,
+                    ImmutableList.copyOf(unknownAttrs));
+        }
+
+        @NotNull
+        String toKey() {
+            StringBuilder key = new StringBuilder();
+            key.append("state=")
+                    .append(canonicalState)
+                    .append("+feature=")
+                    .append(canonicalFeature)
+                    .append("+maxDeviceRamMb=")
+                    .append(canonicalRam);
+            for (String unknownAttr : unknownAndroidAttrs) {
+                key.append('+').append(unknownAttr);
+            }
+            return key.toString();
+        }
+
+        /**
+         * Returns true if placing {@code this} after {@code other} would shadow {@code other}
+         * (mirroring {@code !aapt2::CorrectlyOrderedMemoryBudgets(other, this)}), so {@code this}
+         * must precede {@code other} in the merged manifest.
+         */
+        boolean shadows(@NotNull MemoryBudgetSelector other) {
+            if (this.minSdkTier > other.minSdkTier) {
+                return false;
+            }
+            if (this.stateRank == null
+                    || other.stateRank == null
+                    || this.stateRank > other.stateRank) {
+                return false;
+            }
+            if (!"unspecified".equals(this.canonicalFeature)
+                    && !this.canonicalFeature.equals(other.canonicalFeature)) {
+                return false;
+            }
+            if (this.ramLimit == null || other.ramLimit == null || other.ramLimit > this.ramLimit) {
+                return false;
+            }
+            return true;
+        }
+
+        @Nullable
+        private static Long parseNonNegativeRamMb(@NotNull String raw) {
+            String trimmed = raw.trim();
+            if (trimmed.isEmpty()) {
+                return null;
+            }
+            try {
+                long parsed =
+                        (trimmed.startsWith("0x") || trimmed.startsWith("0X"))
+                                ? Long.parseLong(trimmed.substring(2), 16)
+                                : Long.parseLong(trimmed);
+                return parsed >= 0L ? parsed : null;
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+    }
+
+    private static boolean isRemoveAllOperation(@NotNull Element element) {
+        String nodeOp =
+                element.getAttributeNS(SdkConstants.TOOLS_URI, NodeOperationType.NODE_LOCAL_NAME);
+        if (Strings.isNullOrEmpty(nodeOp)) {
+            return false;
+        }
+        return NodeOperationType.REMOVE_ALL.toCamelCaseName().equals(nodeOp)
+                || NodeOperationType.REMOVE_ALL.name().equalsIgnoreCase(nodeOp);
+    }
+
+    private static final NodeKeyResolver MEMORY_BUDGET_KEY_RESOLVER =
+            new NodeKeyResolver() {
+                @Nullable
+                @Override
+                public String getKey(@NotNull Element element) {
+                    if (isRemoveAllOperation(element)) {
+                        return null;
+                    }
+                    return MemoryBudgetSelector.fromElement(element).toKey();
+                }
+
+                @NotNull
+                @Override
+                public ImmutableList<String> getKeyAttributesNames() {
+                    return ImmutableList.of("state", "feature", "maxDeviceRamMb");
+                }
+            };
+
+    private static final NodeKeyResolver PROCESS_KEY_RESOLVER =
+            new NodeKeyResolver() {
+                @Nullable
+                @Override
+                public String getKey(@NotNull Element element) {
+                    if (isRemoveAllOperation(element)) {
+                        return null;
+                    }
+                    return resolveProcessKey(element);
+                }
+
+                @NotNull
+                @Override
+                public ImmutableList<String> getKeyAttributesNames() {
+                    return ImmutableList.of(SdkConstants.ATTR_PROCESS);
                 }
             };
 
@@ -371,6 +767,15 @@ public class ManifestModel implements DocumentModel<ManifestModel.NodeTypes> {
                         .setMergingPolicy(OR_MERGING_POLICY)),
 
         /**
+         * Allow-permission (contained in processes or process). Gated to MAIN and OVERLAY alongside
+         * {@link #PROCESSES}.
+         */
+        ALLOW_PERMISSION(
+                MergeType.MERGE,
+                DEFAULT_NAME_ATTRIBUTE_RESOLVER,
+                EnumSet.of(Type.MAIN, Type.OVERLAY)),
+
+        /**
          * Category (contained in intent-filter, intent) <br>
          * <b>See also : </b> {@link <a
          * href=http://developer.android.com/guide/topics/manifest/category-element.html>Category
@@ -393,6 +798,15 @@ public class ManifestModel implements DocumentModel<ManifestModel.NodeTypes> {
          * documentation</a>}
          */
         DATA(MergeType.MERGE, DEFAULT_NO_KEY_NODE_RESOLVER),
+
+        /**
+         * Deny-permission (contained in processes or process). Gated to MAIN and OVERLAY alongside
+         * {@link #PROCESSES}.
+         */
+        DENY_PERMISSION(
+                MergeType.MERGE,
+                DEFAULT_NAME_ATTRIBUTE_RESOLVER,
+                EnumSet.of(Type.MAIN, Type.OVERLAY)),
 
         /**
          * Grant-uri-permission (contained in intent-filter)
@@ -462,6 +876,22 @@ public class ManifestModel implements DocumentModel<ManifestModel.NodeTypes> {
          *     Manifest Xml documentation</a>}
          */
         MANIFEST(MergeType.MERGE_CHILDREN_ONLY, DEFAULT_NO_KEY_NODE_RESOLVER),
+
+        /**
+         * Memory-budget (contained in application or process). Keyed on its selector dimensions
+         * (state, feature, maxDeviceRamMb, and any unknown Android attributes) and gated to MAIN
+         * and OVERLAY so a third-party library AAR cannot inject low memory caps into the consuming
+         * app.
+         */
+        MEMORY_BUDGET(
+                MergeType.MERGE,
+                MEMORY_BUDGET_KEY_RESOLVER,
+                EnumSet.of(Type.MAIN, Type.OVERLAY),
+                AttributeModel.newModel("state").setMergingPolicy(AttributeModel.NO_MERGING_POLICY),
+                AttributeModel.newModel("feature")
+                        .setMergingPolicy(AttributeModel.NO_MERGING_POLICY),
+                AttributeModel.newModel("maxDeviceRamMb")
+                        .setMergingPolicy(AttributeModel.NO_MERGING_POLICY)),
 
         /**
          * Meta-data (contained in activity, activity-alias, application, provider, receiver)
@@ -604,6 +1034,17 @@ public class ManifestModel implements DocumentModel<ManifestModel.NodeTypes> {
                 MergeType.MERGE,
                 DEFAULT_NAME_ATTRIBUTE_RESOLVER,
                 AttributeModel.newModel(SdkConstants.ATTR_NAME).setIsPackageDependent()),
+
+        /**
+         * Process (contained in processes). Gated to MAIN and OVERLAY alongside {@link #PROCESSES}.
+         */
+        PROCESS(
+                MergeType.MERGE,
+                PROCESS_KEY_RESOLVER,
+                EnumSet.of(Type.MAIN, Type.OVERLAY),
+                AttributeModel.newModel(SdkConstants.ATTR_NAME).setIsPackageDependent(),
+                AttributeModel.newModel(SdkConstants.ATTR_PROCESS)
+                        .setMergingPolicy(AttributeModel.NO_MERGING_POLICY)),
 
         /**
          * <application> child, API 31+; lib could otherwise downgrade per-process

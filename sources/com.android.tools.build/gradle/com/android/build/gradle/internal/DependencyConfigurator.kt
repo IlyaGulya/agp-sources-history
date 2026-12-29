@@ -19,6 +19,7 @@ package com.android.build.gradle.internal
 import com.android.build.api.attributes.AgpVersionAttr
 import com.android.build.api.attributes.BuildTypeAttr.Companion.ATTRIBUTE
 import com.android.build.api.attributes.ProductFlavorAttr
+import com.android.build.api.variant.ResourcesPackaging
 import com.android.build.gradle.internal.component.ComponentCreationConfig
 import com.android.build.gradle.internal.component.ConsumableCreationConfig
 import com.android.build.gradle.internal.component.VariantCreationConfig
@@ -195,10 +196,9 @@ class DependencyConfigurator(private val project: Project, private val projectSe
     val namespacedSharedLibSupport = projectOptions[BooleanOption.CONSUME_DEPENDENCIES_AS_SHARED_LIBRARIES]
     val sharedLibSupport =
       projectOptions[BooleanOption.ENABLE_SHARED_LIBRARIES] || projectOptions[BooleanOption.SUPPORT_OEM_TOKEN_LIBRARIES]
-    val javaResOptimizations = projectOptions[BooleanOption.ENABLE_JAVA_RESOURCE_OPTIMIZATIONS]
 
     val libraryCategory = project.objects.named(Category::class.java, Category.LIBRARY)
-    for (transformTarget in AarTransform.getTransformTargets(aarOrJarTypeToConsume, sharedLibSupport, javaResOptimizations)) {
+    for (transformTarget in AarTransform.getTransformTargets(aarOrJarTypeToConsume, sharedLibSupport)) {
       dependencies.registerTransform(AarTransform::class.java) { spec ->
         spec.from.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, AndroidArtifacts.ArtifactType.EXPLODED_AAR.type)
         spec.from.attribute(Category.CATEGORY_ATTRIBUTE, libraryCategory)
@@ -268,9 +268,6 @@ class DependencyConfigurator(private val project: Project, private val projectSe
     // same exact file but with different types, since a jar file can contain both.
     registerTransform(IdentityTransform::class.java, aarOrJarTypeToConsume.jar, AndroidArtifacts.ArtifactType.CLASSES_JAR)
     registerTransform(ExtractJniTransform::class.java, aarOrJarTypeToConsume.jar, AndroidArtifacts.ArtifactType.JNI)
-    if (!javaResOptimizations) {
-      registerTransform(IdentityTransform::class.java, aarOrJarTypeToConsume.jar, AndroidArtifacts.ArtifactType.JAVA_RES)
-    }
     // The Kotlin Kapt plugin should query for PROCESSED_JAR, but it is currently querying for
     // JAR, so we need to have the workaround below to make it get PROCESSED_JAR. See
     // http://issuetracker.google.com/111009645.
@@ -480,6 +477,36 @@ class DependencyConfigurator(private val project: Project, private val projectSe
     }
   }
 
+  fun configureJavaResCompressionTransforms(
+    aarOrJarTypeToConsume: AarOrJarTypeToConsume,
+    resourcesPackaging: ResourcesPackaging? = null,
+  ): DependencyConfigurator {
+    val params: (JavaResCompressionTransform.Parameters) -> Unit = { params ->
+      if (resourcesPackaging != null) {
+        params.excludes.setDisallowChanges(resourcesPackaging.excludes)
+        params.merges.setDisallowChanges(resourcesPackaging.merges)
+        params.pickFirsts.setDisallowChanges(resourcesPackaging.pickFirsts)
+      } else {
+        params.excludes.setDisallowChanges(defaultExcludes)
+        params.merges.setDisallowChanges(defaultMerges)
+        params.pickFirsts.setDisallowChanges(emptySet())
+      }
+    }
+    registerTransform(
+      JavaResCompressionTransform::class.java,
+      aarOrJarTypeToConsume.jar,
+      AndroidArtifacts.ArtifactType.JAVA_RES,
+      params,
+    )
+    registerTransform(
+      JavaResCompressionFromExplodedAarTransform::class.java,
+      ArtifactType.EXPLODED_AAR,
+      AndroidArtifacts.ArtifactType.JAVA_RES,
+      params,
+    )
+    return this
+  }
+
   /** Configure artifact transforms that require variant-specific attribute information. */
   fun configureVariantTransforms(
     variants: List<VariantCreationConfig>,
@@ -497,41 +524,16 @@ class DependencyConfigurator(private val project: Project, private val projectSe
 
       registerRecalculateStackFramesTransformForComponent(project.name, dependencies, component)
 
-      if (projectOptions[BooleanOption.ENABLE_JAVA_RESOURCE_OPTIMIZATIONS]) {
-        val excludes = if (component is ConsumableCreationConfig) component.packaging.resources.excludes else null
-        val pickFirst = if (component is ConsumableCreationConfig) component.packaging.resources.pickFirsts else null
-        val merges = if (component is ConsumableCreationConfig) component.packaging.resources.merges else null
-        val params: (JavaResCompressionTransform.Parameters) -> Unit = { params: JavaResCompressionTransform.Parameters ->
-          if (excludes != null) {
-            params.excludes.setDisallowChanges(excludes)
-          } else {
-            params.excludes.setDisallowChanges(defaultExcludes)
-          }
-          if (merges != null) {
-            params.merges.setDisallowChanges(merges)
-          } else {
-            params.merges.setDisallowChanges(defaultMerges)
-          }
-          pickFirst?.let { params.pickFirsts.setDisallowChanges(it) }
-        }
-        registerTransform(
-          JavaResCompressionTransform::class.java,
-          globalConfig.aarOrJarTypeToConsume.jar,
-          AndroidArtifacts.ArtifactType.JAVA_RES,
-          params,
-        )
-        registerTransform(
-          JavaResCompressionFromExplodedAarTransform::class.java,
-          ArtifactType.EXPLODED_AAR,
-          AndroidArtifacts.ArtifactType.JAVA_RES,
-          params,
-        )
-      }
+      configureJavaResCompressionTransforms(
+        globalConfig.aarOrJarTypeToConsume,
+        (component as? ConsumableCreationConfig)?.packaging?.resources,
+      )
     }
+    val r8FromMaven = projectServices.r8FromMaven
     if (allComponents.isNotEmpty()) {
       val bootClasspath = project.files(globalConfig.bootClasspath)
       val services = allComponents.first().services
-      val r8Classpath = services.r8FromMaven.r8Classpath
+      val r8Classpath = r8FromMaven.r8Classpath
       val r8ClassloaderBuildService =
         getBuildService<R8ClassloaderBuildService, BuildServiceParameters.None>(projectServices.buildServiceRegistry)
       val r8D8ThreadPoolBuildService = R8D8ThreadPoolBuildService.RegistrationAction(project, projectOptions).execute()
@@ -553,8 +555,6 @@ class DependencyConfigurator(private val project: Project, private val projectSe
         ),
       )
 
-      val d8Version = services.r8FromMaven.version
-
       allComponents
         .mapTo(linkedSetOf()) { it.minSdk.apiLevel }
         .forEach { minSdkVersion ->
@@ -562,7 +562,6 @@ class DependencyConfigurator(private val project: Project, private val projectSe
           project.dependencies.registerTransform(D8BackportedMethodsGenerator::class.java) { spec ->
             spec.parameters { parameters ->
               parameters.minSdkVersion.set(minSdkVersion)
-              parameters.d8Version.set(d8Version)
               parameters.desugarLibConfigFiles.setFrom(getDesugarLibConfigFiles(services))
               parameters.bootclasspath.from(bootClasspath)
               parameters.configureIsolatedR8(r8Classpath, r8ClassloaderBuildService)
@@ -579,7 +578,6 @@ class DependencyConfigurator(private val project: Project, private val projectSe
           project.dependencies.registerTransform(D8BackportedMethodsGenerator::class.java) { spec ->
             spec.parameters { parameters ->
               parameters.minSdkVersion.set(minSdkVersion)
-              parameters.d8Version.set(d8Version)
               parameters.configureIsolatedR8(r8Classpath, r8ClassloaderBuildService)
             }
             spec.from.attribute(ARTIFACT_TYPE_ATTRIBUTE, ArtifactTypeDefinition.JAR_TYPE)
@@ -601,7 +599,7 @@ class DependencyConfigurator(private val project: Project, private val projectSe
         reg.from.attribute(ARTIFACT_TYPE_ATTRIBUTE, AndroidArtifacts.ArtifactType.UNFILTERED_PROGUARD_RULES.type)
         reg.to.attribute(ARTIFACT_TYPE_ATTRIBUTE, AndroidArtifacts.ArtifactType.FILTERED_PROGUARD_RULES.type)
         reg.parameters { params: FilterShrinkerRulesTransform.Parameters ->
-          params.shrinkerVersion.set(effectiveShrinkerVersion(projectServices.r8FromMaven))
+          params.shrinkerVersion.set(effectiveShrinkerVersion(r8FromMaven))
           params.projectName.set(project.name)
         }
       }

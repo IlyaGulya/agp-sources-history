@@ -28,7 +28,6 @@ import com.android.build.gradle.internal.fusedlibrary.FusedLibraryGlobalScope
 import com.android.build.gradle.internal.fusedlibrary.FusedLibraryInternalArtifactType
 import com.android.build.gradle.internal.publishing.AndroidArtifacts
 import com.android.build.gradle.internal.scope.InternalArtifactType
-import com.android.build.gradle.internal.tasks.MergeJavaResWorkAction.SourcedInput
 import com.android.build.gradle.internal.tasks.factory.GlobalTaskCreationAction
 import com.android.build.gradle.internal.tasks.factory.VariantTaskCreationAction
 import com.android.build.gradle.internal.utils.immutableListBuilder
@@ -46,6 +45,7 @@ import com.android.builder.packaging.PackagingUtils
 import com.android.builder.packaging.ParsedPackagingOptions
 import com.google.common.collect.ImmutableList
 import java.io.File
+import java.io.Serializable
 import kotlin.sequences.map
 import kotlin.sequences.sortedBy
 import org.gradle.api.artifacts.ArtifactCollection
@@ -385,6 +385,23 @@ internal class MergeJavaResCompressedJarsMerger(
 }
 
 private fun ConfigurableFileCollection.toSourcedInputs(): List<SourcedInput> = map { SourcedInput(it, it.absolutePath) }
+
+/** Data Structure to associate a file and its provenance to the worker. */
+data class SourcedInput(val input: File, val source: String) : Serializable
+
+internal class CompressedJavaResJar(val name: String, val file: File, val priority: JavaResMergingPriority)
+
+internal enum class JavaResMergingPriority(val value: Int) {
+  HIGH(0),
+  MEDIUM(1),
+  LOW(2),
+}
+
+internal fun determinePriority(scope: InternalScopedArtifacts.InternalScope) =
+  when (scope) {
+    InternalScopedArtifacts.InternalScope.FEATURES -> JavaResMergingPriority.MEDIUM
+    else -> JavaResMergingPriority.LOW
+  }
 
 private fun configureHasIncludedBuilds(gradle: Gradle, task: MergeCompressedJavaResTask) {
   val rootGradle = gradle.parent ?: gradle

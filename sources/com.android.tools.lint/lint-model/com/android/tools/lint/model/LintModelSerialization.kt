@@ -670,6 +670,7 @@ private class LintModelVariantWriter(
     printer.printStrings("resourceConfigurations", variant.resourceConfigurations, indent)
     variant.partialResultsDir?.let { printer.printFile("partialResultsDir", it, indent) }
     printer.printFiles("desugaredMethodsFiles", variant.desugaredMethodsFiles, indent)
+    printer.printFiles("klibs", variant.klibs, indent)
     printer.println(">")
 
     writeBuildFeatures(variant.buildFeatures, indent + 1)
@@ -1052,14 +1053,38 @@ private abstract class LintModelReader(protected val adapter: LintModelSerializa
 
   // Reverses [printFiles]
   protected fun getFiles(name: String): List<File> {
-    return getOptionalAttribute(name)?.split(File.pathSeparator)?.map { path ->
-      val file = File(path)
-      if (root != null && !file.isAbsolute) {
-        File(root, path)
-      } else {
-        file
+    val value = getOptionalAttribute(name)
+    if (value.isNullOrEmpty()) {
+      return emptyList()
+    }
+    return splitPathList(value).map { path -> adapter.fromPathString(path, root) }
+  }
+
+  private fun splitPathList(value: String): List<String> {
+    val result = mutableListOf<String>()
+    var start = 0
+    var inBracedVariable = false
+    var i = 0
+    while (i < value.length) {
+      val ch = value[i]
+      if (!inBracedVariable && i == start && ch == '$' && i + 1 < value.length && value[i + 1] == '{') {
+        inBracedVariable = true
+        i += 2
+        continue
+      } else if (inBracedVariable && ch == '}') {
+        inBracedVariable = false
+      } else if (!inBracedVariable && ch == File.pathSeparatorChar) {
+        if (i > start) {
+          result.add(value.substring(start, i))
+        }
+        start = i + 1
       }
-    } ?: emptyList()
+      i++
+    }
+    if (start < value.length) {
+      result.add(value.substring(start))
+    }
+    return result
   }
 
   protected fun readSourceProvider(tag: String = "sourceProvider"): LintModelSourceProvider {
@@ -1494,6 +1519,7 @@ private class LintModelVariantReader(
       val resourceConfigurations = getStrings("resourceConfigurations")
       val partialResultsDir: File? = getOptionalFile("partialResultsDir")
       val desugaredMethodsFiles = getFiles("desugaredMethodsFiles")
+      val klibs = getFiles("klibs")
       var resValues: Map<String, LintModelResourceField> = emptyMap()
       var manifestPlaceholders: Map<String, String> = emptyMap()
       var sourceProviders: List<LintModelSourceProvider> = emptyList()
@@ -1575,6 +1601,7 @@ private class LintModelVariantReader(
         libraryResolver = libraryResolver,
         partialResultsDir = partialResultsDir,
         desugaredMethodsFiles = desugaredMethodsFiles,
+        klibs = klibs,
       )
     } catch (e: XmlPullParserException) {
       throw IOException(e)

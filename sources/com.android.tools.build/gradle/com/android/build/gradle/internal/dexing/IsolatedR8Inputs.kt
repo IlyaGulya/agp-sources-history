@@ -70,5 +70,6 @@ fun IsolatedR8TransformParameters.configureIsolatedR8(
   r8ClassloaderBuildService: Provider<R8ClassloaderBuildService>,
 ) {
   this.r8Classpath.from(r8Classpath)
-  this.r8ClassloaderBuildService.set(r8ClassloaderBuildService)
+  this.r8Classpath.disallowChanges()
+  this.r8ClassloaderBuildService.setDisallowChanges(r8ClassloaderBuildService)
 }

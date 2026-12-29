@@ -31,7 +31,6 @@ import com.android.build.gradle.internal.packaging.defaultExcludes
 import com.android.build.gradle.internal.publishing.AndroidArtifacts
 import com.android.build.gradle.internal.scope.InternalArtifactType
 import com.android.build.gradle.internal.scope.InternalArtifactType.JAVA_RES
-import com.android.build.gradle.internal.tasks.MergeJavaResWorkAction.SourcedInput
 import com.android.build.gradle.internal.tasks.creationconfig.ProcessJavaResCreationConfig
 import com.android.build.gradle.internal.tasks.factory.GlobalTaskCreationAction
 import com.android.build.gradle.internal.tasks.factory.VariantTaskCreationAction
@@ -216,15 +215,19 @@ abstract class MergeJavaResourceTask : MergeJavaResourcesInputsOutputs, NewIncre
 
   companion object {
 
+    // Drop JAR indexes because stripping classes/directories or merging JARs invalidates them
+    // and triggers InvalidJarIndexError on JDKs that honor META-INF/INDEX.LIST.
+    private const val JAR_INDEX_PATH = "META-INF/INDEX.LIST"
     private val excludedFileSuffixes = listOf(SdkConstants.DOT_CLASS, SdkConstants.DOT_NATIVE_LIBS)
 
     // predicate logic must match patternSet logic below
-    val predicate = Predicate<String> { path -> excludedFileSuffixes.none { path.endsWith(it) } }
+    val predicate = Predicate<String> { path -> path != JAR_INDEX_PATH && excludedFileSuffixes.none { path.endsWith(it) } }
 
     // patternSet logic must match predicate logic above
     val patternSet: PatternSet
       get() {
         val patternSet = PatternSet()
+        patternSet.exclude(JAR_INDEX_PATH)
         excludedFileSuffixes.forEach { patternSet.exclude("**/*$it") }
         return patternSet
       }

@@ -110,7 +110,9 @@ public class PreValidator {
         // create a temporary hash map of children indexed by key to ensure key uniqueness.
         Map<NodeKey, XmlElement> childrenKeys = new HashMap<>();
         for (XmlElement childElement : xmlElement.getMergeableElements()) {
-            if (childElement.isIgnoredLibraryInstrumentation()) {
+            if (childElement.isIgnoredLibraryInstrumentation()
+                    || (childElement.getDocument().getFileType() == XmlDocument.Type.LIBRARY
+                            && !childElement.getType().canMergeWithLowerPriority(childElement))) {
                 continue;
             }
 
@@ -121,7 +123,16 @@ public class PreValidator {
             } else {
                 if (checkKeyPresence(mergingReport, childElement)) {
                     XmlElement twin = childrenKeys.get(childElement.getId());
-                    if (twin != null && !childElement.getType().areMultipleDeclarationAllowed()) {
+                    // Inside <processes>, repeated <deny-permission>/<allow-permission> elements
+                    // toggle permissions sequentially across process groups.
+                    boolean allowRepeatedProcessesPermissionToggle =
+                            xmlElement.isA(ManifestModel.NodeTypes.PROCESSES)
+                                    && (childElement.isA(ManifestModel.NodeTypes.ALLOW_PERMISSION)
+                                            || childElement.isA(
+                                                    ManifestModel.NodeTypes.DENY_PERMISSION));
+                    if (twin != null
+                            && !childElement.getType().areMultipleDeclarationAllowed()
+                            && !allowRepeatedProcessesPermissionToggle) {
                         // we have 2 elements with the same identity, if they are equals,
                         // issue a warning, if not, issue an error.
                         String message =

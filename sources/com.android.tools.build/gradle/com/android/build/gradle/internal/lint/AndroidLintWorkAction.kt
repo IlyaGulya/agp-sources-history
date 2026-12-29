@@ -18,6 +18,7 @@ package com.android.build.gradle.internal.lint
 
 import com.android.build.gradle.internal.lint.AndroidLintTextOutputTask.Companion.HANDLED_ERRORS
 import com.android.utils.JvmWideVariable
+import com.google.common.annotations.VisibleForTesting
 import com.google.common.reflect.TypeToken
 import java.lang.ref.SoftReference
 import java.lang.reflect.InvocationTargetException
@@ -49,6 +50,7 @@ abstract class AndroidLintWorkAction : WorkAction<AndroidLintWorkAction.LintWork
     abstract val hasBaseline: Property<Boolean>
     abstract val useK2Uast: Property<Boolean>
     abstract val topLevelLintDsl: Property<Boolean>
+    abstract val useKlibLightElementProvider: Property<Boolean>
   }
 
   override fun execute() {
@@ -62,7 +64,7 @@ abstract class AndroidLintWorkAction : WorkAction<AndroidLintWorkAction.LintWork
         com.android.build.gradle.options.StringOption.LINT_HEAP_SIZE.propertyName,
       )
     }
-    val execResult = runLint(arguments, parameters.useK2Uast.get())
+    val execResult = runLint(arguments, parameters.useK2Uast.get(), parameters.useKlibLightElementProvider.getOrElse(false))
     logger.debug("Lint returned $execResult")
     parameters.returnValueOutputFile.orNull?.asFile?.let {
       it.writeText("$execResult")
@@ -83,9 +85,12 @@ abstract class AndroidLintWorkAction : WorkAction<AndroidLintWorkAction.LintWork
     )
   }
 
-  private fun runLint(arguments: List<String>, useK2Uast: Boolean): Int {
-    // Append useK2Uast to versionKey to use a different lint classloader when using K2 UAST
-    val classLoader = getClassloader("${parameters.versionKey.get()}_$useK2Uast", parameters.classpath)
+  private fun runLint(arguments: List<String>, useK2Uast: Boolean, useKlibLightElementProvider: Boolean): Int {
+    // Append useK2Uast and useKlibLightElementProvider to versionKey so in-process lint tasks
+    // do not reuse a classloader across different UAST / FirKotlinUastLibraryPsiProviderService
+    // application environment configurations.
+    val classLoader =
+      getClassloader(getClassloaderKey(parameters.versionKey.get(), useK2Uast, useKlibLightElementProvider), parameters.classpath)
     val currentContextClassLoader = Thread.currentThread().contextClassLoader
     try {
       Thread.currentThread().contextClassLoader = null
@@ -149,6 +154,14 @@ abstract class AndroidLintWorkAction : WorkAction<AndroidLintWorkAction.LintWork
 
     private val logger
       get() = Logging.getLogger(AndroidLintWorkAction::class.java)
+
+    @VisibleForTesting
+    internal fun getClassloaderKey(versionKey: String, useK2Uast: Boolean, useKlibLightElementProvider: Boolean): String =
+      if (useKlibLightElementProvider) {
+        "${versionKey}_${useK2Uast}_klib"
+      } else {
+        "${versionKey}_$useK2Uast"
+      }
 
     @Synchronized
     private fun getClassloader(key: String, classpath: FileCollection): ClassLoader {

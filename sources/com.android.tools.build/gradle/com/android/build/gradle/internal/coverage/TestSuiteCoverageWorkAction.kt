@@ -18,6 +18,7 @@ package com.android.build.gradle.internal.coverage
 
 import com.android.build.gradle.internal.coverage.renderer.CodeCoverageReportOrchestrator
 import com.android.build.gradle.internal.coverage.report.ReportType
+import com.android.tools.coverage.reporter.CoverageData
 import com.android.tools.coverage.reporter.CoverageXmlMerger
 import java.io.File
 import java.nio.file.Files
@@ -48,7 +49,10 @@ interface TestSuiteCoverageWorkParameters : WorkParameters {
 
 abstract class TestSuiteCoverageWorkAction : WorkAction<TestSuiteCoverageWorkParameters> {
   override fun execute() {
-    val logger = Logging.getLogger(TestSuiteCoverageWorkAction::class.java)
+    execute(Logging.getLogger(TestSuiteCoverageWorkAction::class.java))
+  }
+
+  internal fun execute(logger: Logger) {
     val reportDir = parameters.reportDir.asFile.orNull
     try {
       val coverageFiles = parameters.coverageFiles.files
@@ -58,9 +62,18 @@ abstract class TestSuiteCoverageWorkAction : WorkAction<TestSuiteCoverageWorkPar
       val jacocoFiles = filterValidJacocoCoverageFiles(coverageFiles.filter { it.extension != "pb" }, warnings::add)
       warnings.forEach(logger::warn)
       val onDeviceRuns = findOnDeviceCoverageFiles(coverageFiles.filter { it.extension == "pb" }.map { it.parentFile }.distinct())
-      if (jacocoFiles.isNotEmpty() || onDeviceRuns.isNotEmpty()) {
-        val xmlReportFileName = "report"
+      val onDeviceCoverage =
         if (onDeviceRuns.isEmpty()) {
+          null
+        } else {
+          val testSuiteName = parameters.testSuiteName.get()
+          readOnDeviceCoverage(onDeviceRuns) { run, e ->
+            logger.warn("Unable to generate the on-device coverage report of '$testSuiteName' from ${run.metadata.parent}", e)
+          }
+        }
+      if (jacocoFiles.isNotEmpty() || onDeviceCoverage != null) {
+        val xmlReportFileName = "report"
+        if (onDeviceCoverage == null) {
           generateReport(
             coverageFiles = jacocoFiles,
             reportDir = parameters.reportDir.asFile.get(),
@@ -74,7 +87,7 @@ abstract class TestSuiteCoverageWorkAction : WorkAction<TestSuiteCoverageWorkPar
             classDumpDirs = parameters.classDumpDirs.files,
           )
         } else {
-          writeOnDeviceXmlReport(jacocoFiles, onDeviceRuns, File(parameters.reportDir.asFile.get(), "${xmlReportFileName}.xml"), logger)
+          writeOnDeviceXmlReport(jacocoFiles, onDeviceCoverage, File(parameters.reportDir.asFile.get(), "${xmlReportFileName}.xml"), logger)
         }
 
         val xmlFile = File(parameters.reportDir.asFile.get(), "${xmlReportFileName}.xml")
@@ -108,17 +121,15 @@ abstract class TestSuiteCoverageWorkAction : WorkAction<TestSuiteCoverageWorkPar
   }
 
   /**
-   * Writes the XML report of the on-device coverage runs into [xmlFile]: the union of the runs, such as one per device. JaCoCo's execution
-   * data is about the class files and the agent's data about the DEX code, so the two can't be combined: a suite with host and device tests
-   * gets the XML report of each merged, which keeps the better covered of the two for each method and line.
+   * Writes the XML report of [onDeviceCoverage] into [xmlFile]. JaCoCo's execution data is about the class files and the agent's data about
+   * the DEX code, so the two can't be combined: a suite with host and device tests gets the XML report of each merged, which keeps the
+   * better covered of the two for each method and line.
    */
-  private fun writeOnDeviceXmlReport(jacocoFiles: List<File>, onDeviceRuns: List<OnDeviceCoverageFiles>, xmlFile: File, logger: Logger) {
+  private fun writeOnDeviceXmlReport(jacocoFiles: List<File>, onDeviceCoverage: CoverageData, xmlFile: File, logger: Logger) {
     xmlFile.parentFile?.mkdirs()
     val reportName = parameters.reportName.get()
     val sourceFolders = parameters.sourceFolders.files
     val classFolders = parameters.classFolders.files
-    // A run that can't be read fails the report.
-    val onDeviceCoverage = checkNotNull(readOnDeviceCoverage(onDeviceRuns) { _, e -> throw e })
     val projectClasses = findProjectClasses(classFolders)
     val generatedCode = findGeneratedCode(classFolders)
     if (jacocoFiles.isEmpty()) {

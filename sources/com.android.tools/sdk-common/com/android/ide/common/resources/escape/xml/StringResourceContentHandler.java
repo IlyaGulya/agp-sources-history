@@ -16,6 +16,7 @@
 package com.android.ide.common.resources.escape.xml;
 
 import com.android.annotations.NonNull;
+
 import org.xml.sax.Attributes;
 import org.xml.sax.ext.DefaultHandler2;
 
@@ -74,16 +75,36 @@ final class StringResourceContentHandler extends DefaultHandler2 {
                 .append(qualifiedName);
 
         for (int i = 0, length = attributes.getLength(); i < length; i++) {
-            mBuilder
-                    .append(' ')
-                    .append(attributes.getQName(i))
-                    .append("=\"")
-                    .append(attributes.getValue(i))
-                    .append('"');
+            mBuilder.append(' ').append(attributes.getQName(i)).append("=\"");
+            appendAttributeValue(attributes.getValue(i));
+            mBuilder.append('"');
         }
 
         mBuilder.append('>');
         mStartElementBuilderLength = mBuilder.length();
+    }
+
+    /**
+     * Appends an attribute value, which the parser reports with its entities resolved, escaped for
+     * the double quotes it is written in. Apostrophes and {@code >} are valid there and kept.
+     */
+    private void appendAttributeValue(@NonNull String value) {
+        for (int i = 0, length = value.length(); i < length; i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '&':
+                    mBuilder.append("&amp;");
+                    break;
+                case '<':
+                    mBuilder.append("&lt;");
+                    break;
+                case '"':
+                    mBuilder.append("&quot;");
+                    break;
+                default:
+                    mBuilder.append(c);
+            }
+        }
     }
 
     @Override

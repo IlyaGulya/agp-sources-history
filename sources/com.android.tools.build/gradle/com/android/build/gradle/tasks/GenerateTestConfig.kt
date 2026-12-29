@@ -28,7 +28,6 @@ import com.android.build.gradle.internal.scope.InternalArtifactType.PACKAGED_MAN
 import com.android.build.gradle.internal.tasks.BuildAnalyzer
 import com.android.build.gradle.internal.tasks.NonIncrementalTask
 import com.android.build.gradle.internal.tasks.factory.VariantTaskCreationAction
-import com.android.build.gradle.options.BooleanOption
 import com.android.buildanalyzer.common.TaskCategory
 import com.google.common.annotations.VisibleForTesting
 import java.io.File
@@ -131,9 +130,7 @@ abstract class GenerateTestConfig @Inject constructor(objectFactory: ObjectFacto
       task.projectDir.set(task.project.projectDir)
       task.projectDir.disallowChanges()
 
-      if (unitTestCreationConfig.services.projectOptions[BooleanOption.ENABLE_JAVA_RESOURCE_OPTIMIZATIONS]) {
-        task.javaResCompressedJar.set(unitTestCreationConfig.artifacts.get(InternalArtifactType.JAVA_RES_COMPRESSED_JAR))
-      }
+      task.javaResCompressedJar.set(unitTestCreationConfig.artifacts.get(InternalArtifactType.JAVA_RES_COMPRESSED_JAR))
       task.javaResCompressedJar.disallowChanges()
     }
   }

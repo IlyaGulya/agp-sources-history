@@ -20,6 +20,7 @@ import com.android.build.api.attributes.ProductFlavorAttr
 import com.android.build.api.component.impl.DeviceTestImpl
 import com.android.build.api.component.impl.TestFixturesImpl
 import com.android.build.api.dsl.AgpTestSuiteDependencies
+import com.android.build.api.dsl.AgpTestSuiteInputParameters
 import com.android.build.api.dsl.ApplicationExtension
 import com.android.build.api.dsl.CommonExtension
 import com.android.build.api.dsl.Lint
@@ -84,8 +85,10 @@ import com.android.build.gradle.internal.crash.ExternalApiUsageException
 import com.android.build.gradle.internal.dependency.VariantDependenciesBuilder
 import com.android.build.gradle.internal.dsl.BuildType
 import com.android.build.gradle.internal.dsl.DefaultConfig
+import com.android.build.gradle.internal.dsl.ModulePropertyKey
 import com.android.build.gradle.internal.dsl.ProductFlavor
 import com.android.build.gradle.internal.dsl.SigningConfig
+import com.android.build.gradle.internal.dsl.TestSuiteTestApkSpecImpl
 import com.android.build.gradle.internal.manifest.LazyManifestParser
 import com.android.build.gradle.internal.profile.AnalyticsConfiguratorService
 import com.android.build.gradle.internal.profile.AnalyticsUtil
@@ -230,18 +233,21 @@ class VariantManager<
     val flavorDimensionList: List<String> = dslExtension.flavorDimensions
     val computer = DimensionCombinator(variantInputModel, projectServices.issueReporter, flavorDimensionList)
     val variants = computer.computeVariants()
-    validateTestSuiteSourceSetNames(
-      suites = dslExtension.testOptions.customSuites,
-      issueReporter = projectServices.issueReporter,
-      reservedNames = computeReservedTestSuiteNames(variants),
-      projectDirectory = project.projectDir,
-    )
-    validateTestSuiteTargetVariants(
-      suites = dslExtension.testOptions.customSuites,
-      variantNames = variants.mapTo(mutableSetOf()) { computeName(it, variantFactory.componentType) },
-      issueReporter = projectServices.issueReporter,
-    )
-    validateRobolectricTestSuites(dslExtension.testOptions.customSuites, projectServices.issueReporter)
+    val customSuites = dslExtension.testOptions.customSuites
+    if (customSuites.isNotEmpty()) {
+      validateTestSuiteSourceSetNames(
+        suites = customSuites,
+        issueReporter = projectServices.issueReporter,
+        reservedNames = computeReservedTestSuiteNames(variants),
+        projectDirectory = project.projectDir,
+      )
+      validateTestSuiteTargetVariants(
+        suites = customSuites,
+        variantNames = variants.mapTo(mutableSetOf()) { computeName(it, variantFactory.componentType) },
+        issueReporter = projectServices.issueReporter,
+      )
+      validateRobolectricTestSuites(customSuites, projectServices.issueReporter)
+    }
 
     val globalConfig = GlobalVariantBuilderConfigImpl(dslExtension)
 
@@ -274,7 +280,12 @@ class VariantManager<
       add(ComponentTypeImpl.UNIT_TEST)
       add(ComponentTypeImpl.ANDROID_TEST)
       add(ComponentTypeImpl.TEST_FIXTURES)
-      if (project.plugins.hasPlugin("com.android.compose.screenshot")) add(ComponentTypeImpl.SCREENSHOT_TEST)
+      if (
+        project.plugins.hasPlugin("com.android.compose.screenshot") ||
+          ModulePropertyKey.BooleanWithDefault.SCREENSHOT_TEST.getValue(dslExtension.experimentalProperties)
+      ) {
+        add(ComponentTypeImpl.SCREENSHOT_TEST)
+      }
     }
     val baseNames = buildSet {
       addAll(variantInputModel.buildTypes.keys)
@@ -934,6 +945,15 @@ class VariantManager<
 
         testSuiteBuilder as TestSuiteBuilderImpl
         val sources = testSuiteBuilder.getSources()
+        if (variant.componentType.isAar && AgpTestSuiteInputParameters.TESTED_APKS in testSuiteBuilder.junitEngineSpec.inputs) {
+          val suffix = if (sources.any { it is TestSuiteTestApkSpecImpl }) " A library's test APK instruments itself." else ""
+          this.variantBuilderServices.issueReporter.reportError(
+            IssueReporter.Type.GENERIC,
+            "Test suite '${testSuiteBuilder.name}' cannot request TESTED_APKS in a library module because library variants do not " +
+              "produce an APK. Remove TESTED_APKS from its JUnit engine inputs.$suffix",
+          )
+          return@forEach
+        }
         val isMixed = sources.size > 1
 
         val testSuiteSources = sources.map { testSuiteSource: TestSuiteSourceCreationConfig ->

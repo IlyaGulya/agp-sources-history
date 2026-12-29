@@ -83,6 +83,23 @@ internal fun utpWorkerEnvironment(environment: Map<String, String>): Map<String,
     UTP_WORKER_FORWARDED_ADB_ENVIRONMENT_VARIABLE.matches(name)
 }
 
+/**
+ * Returns the JVM arguments of the process-isolated worker that runs the Android Test Engine, given the feature version of its JVM (e.g.
+ * 25). The worker runs on the same JVM as the Gradle daemon, but it doesn't inherit the daemon's JVM arguments (org.gradle.jvmargs).
+ *
+ * Starting with JDK 24, the JVM prints a warning when code first calls a memory-access method of `sun.misc.Unsafe` (JEP 498), and the
+ * engine calls them through protobuf-java (`com.google.protobuf.UnsafeUtil`), so connected tests printed "WARNING: A terminally deprecated
+ * method in sun.misc.Unsafe has been called" (b/561717242). `--sun-misc-unsafe-memory-access` was added in JDK 23 and older JVMs fail to
+ * start with it, so it is only passed to JDK 24+.
+ */
+internal fun utpWorkerJvmArgs(javaFeatureVersion: Int): List<String> =
+  // TODO(b/382713504): Remove once protobuf-java stops calling the memory-access methods of sun.misc.Unsafe.
+  if (javaFeatureVersion >= 24) {
+    listOf("--sun-misc-unsafe-memory-access=allow")
+  } else {
+    emptyList()
+  }
+
 /** Runs the given runner configs using Unified Test Platform. */
 fun runUtpTestSuiteAndWait(
   runnerConfigs: List<RunUtpWorkParameters.UtpRunConfig>,
@@ -104,11 +121,13 @@ fun runUtpTestSuiteAndWait(
     versionedSdkLoader,
     provider,
     System.getenv(),
+    Runtime.version().feature(),
   )
 
 /**
  * Runs the given runner configs using Unified Test Platform, forwarding the relevant variables of [environment] to the worker (see
- * [utpWorkerEnvironment]).
+ * [utpWorkerEnvironment]). [javaFeatureVersion] is the feature version of the JVM running Gradle, which the worker also runs on (see
+ * [utpWorkerJvmArgs]).
  */
 internal fun runUtpTestSuiteAndWaitWithEnvironment(
   runnerConfigs: List<RunUtpWorkParameters.UtpRunConfig>,
@@ -120,6 +139,7 @@ internal fun runUtpTestSuiteAndWaitWithEnvironment(
   versionedSdkLoader: SdkComponentsBuildService.VersionedSdkLoader,
   provider: ProviderFactory,
   environment: Map<String, String>,
+  javaFeatureVersion: Int,
 ): Boolean {
   val mergedUtpResultProtoOutputFile = File(resultsDir, TEST_RESULT_PB_FILE_NAME)
   val testResultExitCodeFile = File(resultsDir, TEST_RESULT_EXIT_CODE_FILE_NAME)
@@ -147,6 +167,8 @@ internal fun runUtpTestSuiteAndWaitWithEnvironment(
   val workQueue = workerExecutor.processIsolation { spec ->
     spec.classpath.fromDisallowChanges(utpDependencies.gradleWorkAction)
     spec.forkOptions { fork ->
+      fork.jvmArgs(utpWorkerJvmArgs(javaFeatureVersion))
+
       if (enableUtpTestReportingForAndroidStudio) {
         fork.systemProperty("android-test.listener.stream-base64-encoded-result", "true")
       }

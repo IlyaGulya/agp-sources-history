@@ -122,6 +122,7 @@ abstract class LintModelWriterTask : NonIncrementalTask() {
     jvmTargetName: String?,
     testCompileClasspath: Configuration? = null,
     testRuntimeClasspath: Configuration? = null,
+    isCommonKmp: Boolean = false,
   ) {
     this.variantName = ""
     this.analyticsService.setDisallowChanges(getBuildService(taskCreationServices.buildServiceRegistry))
@@ -132,6 +133,7 @@ abstract class LintModelWriterTask : NonIncrementalTask() {
       lintOptions,
       LintMode.MODEL_WRITING,
       isKmp = kotlinExtensionWrapper != null,
+      isCommonKmp = isCommonKmp,
     )
     this.variantInputs.initializeForStandalone(
       project,
@@ -146,6 +148,8 @@ abstract class LintModelWriterTask : NonIncrementalTask() {
       jvmTargetName,
       testCompileClasspath,
       testRuntimeClasspath,
+      isCommonKmp = isCommonKmp,
+      ignoreTestSources = lintOptions.ignoreTestSources,
     )
     this.partialResultsDir.set(partialResultsDir)
     this.partialResultsDir.disallowChanges()

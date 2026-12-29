@@ -23,7 +23,6 @@ import com.android.build.gradle.internal.scope.InternalArtifactType
 import com.android.build.gradle.internal.tasks.BuildAnalyzer
 import com.android.build.gradle.internal.tasks.NonIncrementalTask
 import com.android.build.gradle.internal.tasks.factory.VariantTaskCreationAction
-import com.android.build.gradle.options.BooleanOption
 import com.android.buildanalyzer.common.TaskCategory
 import com.android.builder.packaging.JarFlinger
 import com.android.utils.FileUtils
@@ -105,11 +104,7 @@ abstract class ZipMergingTask : NonIncrementalTask() {
 
       val artifacts = creationConfig.artifacts
       artifacts.setTaskInputToFinalProduct(InternalArtifactType.RUNTIME_LIBRARY_CLASSES_JAR, task.libraryInputFile)
-      if (creationConfig.services.projectOptions[BooleanOption.ENABLE_JAVA_RESOURCE_OPTIMIZATIONS]) {
-        artifacts.setTaskInputToFinalProduct(InternalArtifactType.JAVA_RES_COMPRESSED_JAR, task.javaResJar)
-      } else {
-        artifacts.setTaskInputToFinalProduct(InternalArtifactType.JAVA_RES, task.javaResDirectory)
-      }
+      artifacts.setTaskInputToFinalProduct(InternalArtifactType.JAVA_RES_COMPRESSED_JAR, task.javaResJar)
     }
   }
 }

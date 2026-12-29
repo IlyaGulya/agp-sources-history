@@ -62,7 +62,7 @@ public final class KeystoreHelper {
      * Certificate CN value. This is a hard-coded value for the debug key. Android Market checks
      * against this value in order to refuse applications signed with debug keys.
      */
-    private static final String CERTIFICATE_DESC = "CN=Android Debug,O=Android,C=US";
+    public static final String CERTIFICATE_DESC = "CN=Android Debug,O=Android,C=US";
 
     /**
      * Default RSA key size (in bits) for user-facing signing keystores created via

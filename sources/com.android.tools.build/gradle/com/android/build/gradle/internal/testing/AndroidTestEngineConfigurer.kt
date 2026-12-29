@@ -30,7 +30,12 @@ import com.android.build.gradle.internal.utils.setDisallowChanges
 import com.android.build.gradle.options.BooleanOption
 import com.android.build.gradle.tasks.LegacyReportingTestSuiteTestTask
 import com.android.build.gradle.tasks.TestSuiteTestTask
+import org.gradle.api.JavaVersion
+import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.testing.Test
 import org.gradle.api.tasks.testing.junitplatform.JUnitPlatformOptions
+import org.gradle.process.CommandLineArgumentProvider
 
 /** Helper to configure [LegacyReportingTestSuiteTestTask] to run with Android Test Engine. */
 fun configureAndroidTestEngine(
@@ -61,6 +66,7 @@ fun configureAndroidTestEngine(
     }
 
   task.useJUnitPlatform { testFramework: JUnitPlatformOptions -> testFramework.includeEngines("android-test-engine") }
+  configureAndroidTestEngineJvmArgs(task)
   task.hasDeviceTests.setDisallowChanges(true)
 
   task.animationsDisabled.setDisallowChanges(creationConfig.services.provider { globalConfig.androidTestOptions.animationsDisabled })
@@ -170,4 +176,34 @@ fun configureAndroidTestEngine(
   )
 
   task.environment(DEFAULT_ENV_VARIABLE, task.engineInputPropertiesFiles.get().asFile.absolutePath)
+}
+
+/**
+ * Adds the JVM arguments that the Android Test Engine needs to the test JVM of [task], which doesn't inherit the JVM arguments of the
+ * Gradle daemon (org.gradle.jvmargs).
+ *
+ * The arguments depend on the Java version of the test JVM, which can be a toolchain other than the JVM running Gradle, and which the build
+ * can still change after this call.
+ */
+internal fun configureAndroidTestEngineJvmArgs(task: Test) {
+  val isJava24OrNewer =
+    task.javaLauncher
+      .map { it.metadata.languageVersion.canCompileOrRun(24) }
+      .orElse(JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_24))
+  task.jvmArgumentProviders.add(AndroidTestEngineJvmArgumentProvider(isJava24OrNewer))
+}
+
+/**
+ * Allows the memory-access methods of `sun.misc.Unsafe` on JDK 24+, where the JVM otherwise prints a warning when protobuf-java, which the
+ * Android Test Engine uses, calls them (b/561717242). Older JVMs either don't warn (JDK 23) or fail to start with the option. See also
+ * [com.android.build.gradle.internal.testing.utp.utpWorkerJvmArgs].
+ */
+internal class AndroidTestEngineJvmArgumentProvider(@get:Input val java24OrNewer: Provider<Boolean>) : CommandLineArgumentProvider {
+  // TODO(b/382713504): Remove once protobuf-java stops calling the memory-access methods of sun.misc.Unsafe.
+  override fun asArguments(): Iterable<String> =
+    if (java24OrNewer.get()) {
+      listOf("--sun-misc-unsafe-memory-access=allow")
+    } else {
+      emptyList()
+    }
 }

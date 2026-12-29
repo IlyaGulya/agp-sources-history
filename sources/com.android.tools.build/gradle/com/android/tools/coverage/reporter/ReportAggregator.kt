@@ -183,17 +183,13 @@ class ReportAggregator {
           // Exact branch coverage reconstruction using successor hits:
           var coveredBranches = 0
           if (blockBranches > 1) {
-            coveredBranches = blockMeta.successorBlockIdsList.count { succId -> data.hits.get(succId.toInt()) }
-            if (coveredBranches > blockBranches) {
-              coveredBranches = blockBranches.toInt()
-            }
-            // An executed conditional line must show at least 1 covered branch.
-            if (isHit && coveredBranches == 0) {
-              coveredBranches = 1
+            // An unexecuted block cannot have taken any outgoing branch, even if a successor was reached via another path.
+            if (isHit) {
+              coveredBranches = blockMeta.successorBlockIdsList.count { succId -> data.hits.get(succId.toInt()) }.coerceIn(1, blockBranches)
             }
 
             method.branches.covered += coveredBranches
-            method.branches.missed += (blockBranches.toInt() - coveredBranches)
+            method.branches.missed += (blockBranches - coveredBranches)
           }
 
           for (lineMeta in blockMeta.linesList) {
@@ -216,12 +212,13 @@ class ReportAggregator {
             // Update Source File line-level data (shared across classes in the same file)
             val lineStats = srcFile.lineMap.getOrPut(trueLine) { LineStats() }
             if (isHit) lineStats.ci += instrs else lineStats.mi += instrs
+          }
 
-            // Line-level branch aggregation - ONLY on the true branch line of the block to prevent duplicate branches
-            if (blockBranches > 1 && trueLine == trueBranchLine) {
-              lineStats.cb += coveredBranches
-              lineStats.mb += (blockBranches.toInt() - coveredBranches)
-            }
+          // Add line-level branches once per block on the branch instruction's resolved line, even if multiple entries map to it.
+          if (blockBranches > 1 && trueBranchLine != null) {
+            val branchLineStats = srcFile.lineMap.getOrPut(trueBranchLine) { LineStats() }
+            branchLineStats.cb += coveredBranches
+            branchLineStats.mb += (blockBranches - coveredBranches)
           }
         }
 

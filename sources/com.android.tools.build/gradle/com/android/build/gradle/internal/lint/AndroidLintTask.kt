@@ -1025,6 +1025,7 @@ abstract class AndroidLintTask : NonIncrementalTask() {
     checkDependenciesOverride: Boolean? = null,
     useHtmlV2: Boolean = false,
     treatMissingBaselineAsEmpty: Boolean = false,
+    isCommonKmp: Boolean = false,
   ) {
     this.initializeOutputTypesConvention()
     initializeGlobalInputs(taskCreationServices, isAndroid = false, lintMode, lintOptions, javaPluginExtension.targetCompatibility)
@@ -1050,6 +1051,7 @@ abstract class AndroidLintTask : NonIncrementalTask() {
       lintMode,
       checkDependenciesOverride = checkDependenciesOverride,
       isKmp = kotlinExtensionWrapper != null,
+      isCommonKmp = isCommonKmp,
     )
     // Workaround for b/193244776 - Ensure the task runs if a baseline file is set and the file
     // doesn't exist, unless missingBaselineIsEmptyBaseline is true or the default baseline convention is used.
@@ -1072,14 +1074,16 @@ abstract class AndroidLintTask : NonIncrementalTask() {
     // Wire the lint models and partial results of project dependencies, matching Android variants.
     val projectOptions = taskCreationServices.projectOptions
     val dependencyConfigurations =
-      if (kotlinExtensionWrapper == null) {
-        val mainSourceSet = javaPluginExtension.sourceSets.getByName(SourceSet.MAIN_SOURCE_SET_NAME)
-        listOf(
-          project.configurations.getByName(mainSourceSet.runtimeClasspathConfigurationName),
-          project.configurations.getByName(mainSourceSet.compileClasspathConfigurationName),
-        )
-      } else {
-        kotlinExtensionWrapper.findMainJvmDependencyConfigurations(project, jvmTargetNames)
+      when {
+        isCommonKmp -> emptyList()
+        kotlinExtensionWrapper == null -> {
+          val mainSourceSet = javaPluginExtension.sourceSets.getByName(SourceSet.MAIN_SOURCE_SET_NAME)
+          listOf(
+            project.configurations.getByName(mainSourceSet.runtimeClasspathConfigurationName),
+            project.configurations.getByName(mainSourceSet.compileClasspathConfigurationName),
+          )
+        }
+        else -> kotlinExtensionWrapper.findMainJvmDependencyConfigurations(project, jvmTargetNames)
       }
     fun addDependencyArtifacts(lintModelType: ArtifactType, partialResultsType: ArtifactType) {
       for (configuration in dependencyConfigurations) {

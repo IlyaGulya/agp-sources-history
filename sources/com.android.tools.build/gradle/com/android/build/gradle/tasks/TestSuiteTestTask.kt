@@ -86,6 +86,7 @@ import com.android.build.gradle.internal.testing.TestData
 import com.android.build.gradle.internal.testing.UNINSTALL_AFTER_TESTS_KEY
 import com.android.build.gradle.internal.testing.USE_TEST_STORAGE_SERVICE_KEY
 import com.android.build.gradle.internal.testing.configureAndroidTestEngine
+import com.android.build.gradle.internal.testing.configureAndroidTestEngineJvmArgs
 import com.android.build.gradle.internal.testing.formatInstrumentationArgs
 import com.android.build.gradle.internal.testing.parseInstrumentationArgs
 import com.android.build.gradle.internal.testsuites.impl.HostJarTestSuiteTaskManager
@@ -1420,6 +1421,9 @@ abstract class TestSuiteTestTask : Test(), GlobalTask {
 
       task.useJUnitPlatform { testFramework: JUnitPlatformOptions ->
         testFramework.includeEngines(*creationConfig.junitEngineSpec.includeEngines.toTypedArray())
+      }
+      if (usesAndroidTestEngine) {
+        configureAndroidTestEngineJvmArgs(task)
       }
 
       task.engineInputParameters.disallowChanges()

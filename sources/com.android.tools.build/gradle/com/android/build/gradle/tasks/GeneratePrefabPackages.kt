@@ -224,6 +224,9 @@ private fun translateFromStagedToFinal(cliStagedOutput: File, cliFinalOutput: Fi
     - The message about STL: Library is a shared library with a statically linked STL and cannot be used with any library using the STL
     And log the rest to info.
 
+    Warnings printed by the JVM itself (like "WARNING: A restricted method in java.lang.System has been called")
+    are logged to info.
+
     Anything not recognized goes to error.
 */
 fun reportErrors(stderr: File) {
@@ -323,6 +326,13 @@ private val errorMatchers: List<Pair<Regex, ErrorMatchBehavior>> = run {
       "^Usage: prefab.*" to informational,
       "Picked up _JAVA_OPTIONS: .*" to informational,
       "Picked up JAVA_TOOL_OPTIONS: .*" to informational,
+      "Picked up JDK_JAVA_OPTIONS: .*" to informational,
+      // Warnings printed by the JVM running Prefab rather than by Prefab itself. For example, JDK 24+
+      // warns when a restricted method like System::load is called without --enable-native-access
+      // (b/469503601). If the JVM itself had failed then Prefab would exit non-zero and reportErrors
+      // would not be called, so these are not errors.
+      "^WARNING: .*" to informational,
+      "^.* VM warning: .*" to informational,
       ".*" to ErrorMatchBehavior(Unrecognized),
     )
     .map { Regex(it.first) to it.second }

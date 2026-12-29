@@ -32,6 +32,9 @@ const val LINT_BASELINE_ANDROID_FILE_NAME = "lint-baseline-android.xml"
 /** The default target-specific baseline file name for JVM targets in Kotlin Multiplatform projects (`lint-baseline-jvm.xml`). */
 const val LINT_BASELINE_JVM_FILE_NAME = "lint-baseline-jvm.xml"
 
+/** The default target-specific baseline file name for common-only targets in Kotlin Multiplatform projects (`lint-baseline-common.xml`). */
+const val LINT_BASELINE_COMMON_FILE_NAME = "lint-baseline-common.xml"
+
 /**
  * Resolves the baseline file to use for lint reporting or model building.
  *

@@ -32,9 +32,10 @@ import com.android.build.gradle.internal.workeractions.WorkerActionServiceRegist
 import com.android.builder.dexing.ClassBucket
 import com.android.builder.dexing.ClassBucketGroup
 import com.android.builder.dexing.ClassFileInput
-import com.android.builder.dexing.DexFilePerClassFile
 import com.android.builder.dexing.DirectoryBucketGroup
 import com.android.builder.dexing.JarBucketGroup
+import com.android.builder.dexing.getDexOutputRelativePath
+import com.android.builder.dexing.getGlobalSyntheticOutputRelativePath
 import com.android.utils.FileUtils
 import com.google.common.base.Throwables
 import com.google.common.hash.Hashing
@@ -127,9 +128,8 @@ class DexArchiveBuilderTaskDelegate(
   /**
    * Classpath resources provider is shared between invocations, and this key uniquely identifies it.
    *
-   * The provider is a ClassFileProviderFactory from the R8 ClassLoader the task runs with (see
-   * [com.android.builder.dexing.R8Tools.createClassFileProviderFactory]), which may not be AGP's own ClassFileProviderFactory class, so it
-   * is registered as a [Closeable].
+   * The provider always comes from the isolated R8 ClassLoader (see [com.android.builder.dexing.R8Tools.createClassFileProviderFactory]),
+   * so AGP only sees it as a [Closeable].
    */
   data class ClasspathServiceKey(private val id: Long) : WorkerActionServiceRegistry.ServiceKey<Closeable> {
 
@@ -302,11 +302,11 @@ class DexArchiveBuilderTaskDelegate(
           }
           ClassFileInput.CLASS_MATCHER.test(it.normalizedPath) -> {
             // We are in DexFilePerClassFile output mode
-            DexFilePerClassFile.getDexOutputRelativePath(classFileRelativePath = it.normalizedPath).let { outputRelativePath ->
+            getDexOutputRelativePath(classFileRelativePath = it.normalizedPath).let { outputRelativePath ->
               FileUtils.deleteIfExists(outputDir.resolve(outputRelativePath))
             }
             globalSyntheticsDir?.let { globalSyntheticsDir ->
-              DexFilePerClassFile.getGlobalSyntheticOutputRelativePath(it.normalizedPath).let { outputRelativePath ->
+              getGlobalSyntheticOutputRelativePath(it.normalizedPath).let { outputRelativePath ->
                 FileUtils.deleteIfExists(globalSyntheticsDir.resolve(outputRelativePath))
               }
             }

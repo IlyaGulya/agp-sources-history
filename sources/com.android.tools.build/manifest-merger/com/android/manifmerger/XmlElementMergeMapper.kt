@@ -18,6 +18,7 @@ package com.android.manifmerger
 
 import com.android.manifmerger.ManifestMerger2.ProcessCancellationChecker
 import java.util.Optional
+import java.util.function.Predicate
 
 /**
  * Pairs XML elements from lower-priority and higher-priority manifest XMLs based on their type, their unique key and feature flag
@@ -29,14 +30,18 @@ import java.util.Optional
  *
  * @param lowerPriorityMergingElement The root element of the lower-priority XML source.
  * @param higherPriorityMergingElement The root element of the higher-priority XML source.
+ * @param shouldIgnore Optional predicate identifying lower-priority children to skip before
+ *   mapping.
  * @return A set of pairs, where each pair consists of a lower-priority XML element and an `Optional` containing either the matching
  *   higher-priority element or `Optional.empty()` if there's no match.
  */
+@JvmOverloads
 fun mapMergingElements(
   lowerPriorityMergingElement: XmlElement,
   higherPriorityMergingElement: XmlElement,
   processCancellationChecker: ProcessCancellationChecker,
   mergingReport: MergingReport.Builder,
+  shouldIgnore: Predicate<XmlElement>? = null,
 ): Set<Pair<XmlElement, Optional<XmlElement>>> {
   val lowPriorityElementsByKey = lowerPriorityMergingElement.childrenByTypeAndKey
   val elementsByKey = higherPriorityMergingElement.childrenByTypeAndKey
@@ -47,6 +52,9 @@ fun mapMergingElements(
     val higherPriorityChildren = elementsByKey[key]
     lowerPriorityChildren?.forEach { lowerPriorityChild ->
       processCancellationChecker.check()
+      if (shouldIgnore?.test(lowerPriorityChild) == true) {
+        return@forEach
+      }
       if (higherPriorityChildren.isNullOrEmpty()) {
         // We did not find any nodes in merged manifest that match this key. This means:
         // Either, the node key is null in which case we match with the first element with same

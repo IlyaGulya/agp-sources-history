@@ -96,6 +96,8 @@ abstract class AndroidLintAnalysisTask : NonIncrementalTask() {
 
   @get:Input abstract val fatalOnly: Property<Boolean>
 
+  @get:Input @get:Optional abstract val useKlibLightElementProvider: Property<Boolean>
+
   @get:Input abstract val checkOnly: ListProperty<String>
 
   @get:Classpath abstract val lintRuleJars: ConfigurableFileCollection
@@ -127,6 +129,7 @@ abstract class AndroidLintAnalysisTask : NonIncrementalTask() {
       lintMode = LintMode.ANALYSIS,
       hasBaseline = projectInputs.lintOptions.baseline.orNull != null,
       useK2Uast = uastInputs.useK2Uast,
+      useKlibLightElementProvider = useKlibLightElementProvider.getOrElse(false),
     )
   }
 
@@ -182,6 +185,9 @@ abstract class AndroidLintAnalysisTask : NonIncrementalTask() {
 
     if (offline.get()) {
       arguments += "--offline"
+    }
+    if (useKlibLightElementProvider.getOrElse(false)) {
+      arguments += "--XuseKlibLightElementProvider"
     }
 
     return Collections.unmodifiableList(arguments)
@@ -387,12 +393,14 @@ abstract class AndroidLintAnalysisTask : NonIncrementalTask() {
     isAndroid: Boolean,
     lintOptions: Lint? = null,
     projectTargetCompatibility: JavaVersion? = null,
+    useKlibLightElementProvider: Boolean = false,
   ) {
     val buildServiceRegistry = services.buildServiceRegistry
     this.androidGradlePluginVersion.setDisallowChanges(Version.ANDROID_GRADLE_PLUGIN_VERSION)
     val sdkComponentsBuildService = getBuildService(buildServiceRegistry, SdkComponentsBuildService::class.java)
 
     this.android.setDisallowChanges(isAndroid)
+    this.useKlibLightElementProvider.setDisallowChanges(useKlibLightElementProvider)
     if (isAndroid) {
       this.androidSdkHome.set(sdkComponentsBuildService.flatMap { it.sdkDirectoryProvider }.map { it.asFile.absolutePath })
     }
@@ -451,12 +459,14 @@ abstract class AndroidLintAnalysisTask : NonIncrementalTask() {
     uastReferenceKotlinCompileTaskName: String,
     testCompileClasspath: Configuration? = null,
     testRuntimeClasspath: Configuration? = null,
+    isCommonKmp: Boolean = false,
   ) {
     initializeGlobalInputs(
       services = taskCreationServices,
       isAndroid = false,
       lintOptions = lintOptions,
       projectTargetCompatibility = javaPluginExtension.targetCompatibility,
+      useKlibLightElementProvider = isCommonKmp,
     )
     this.variantName = ""
     this.analyticsService.setDisallowChanges(getBuildService(taskCreationServices.buildServiceRegistry))
@@ -470,6 +480,7 @@ abstract class AndroidLintAnalysisTask : NonIncrementalTask() {
       lintOptions,
       LintMode.ANALYSIS,
       isKmp = kotlinExtensionWrapper != null,
+      isCommonKmp = isCommonKmp,
     )
     this.variantInputs.initializeForStandalone(
       project,
@@ -484,6 +495,8 @@ abstract class AndroidLintAnalysisTask : NonIncrementalTask() {
       jvmTargetName,
       testCompileClasspath,
       testRuntimeClasspath,
+      isCommonKmp = isCommonKmp,
+      ignoreTestSources = lintOptions.ignoreTestSources,
     )
     this.lintRuleJars.fromDisallowChanges(customLintChecksConfig)
     this.lintModelDirectory.setDisallowChanges(project.layout.buildDirectory.dir("intermediates/${this.name}/android-lint-model"))

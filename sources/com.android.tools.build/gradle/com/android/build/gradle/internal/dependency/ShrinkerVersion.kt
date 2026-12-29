@@ -28,6 +28,7 @@ data class ShrinkerVersion(private val version: Version) : Serializable, Compara
 
   companion object {
 
+    /** Default R8 version of this AGP. For the R8 the build runs, use [com.android.build.gradle.internal.r8.effectiveShrinkerVersion]. */
     val R8 by lazy { parse(R8Version.VERSION_AGP_WAS_SHIPPED_WITH) }
 
     // Special value representing R8 "main" version (b/374032642)

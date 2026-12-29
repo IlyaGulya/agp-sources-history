@@ -25,8 +25,6 @@ import com.android.SdkConstants;
 import com.android.ide.common.blame.SourceFile;
 import com.android.ide.common.blame.SourceFilePosition;
 import com.android.ide.common.blame.SourcePosition;
-import com.android.ide.common.xml.XmlFormatPreferences;
-import com.android.ide.common.xml.XmlFormatStyle;
 import com.android.ide.common.xml.XmlPrettyPrinter;
 import com.android.sdklib.AndroidVersion;
 import com.android.sdklib.SdkVersionInfo;
@@ -36,11 +34,11 @@ import com.android.utils.XmlUtils;
 
 import com.google.common.base.Preconditions;
 import com.google.common.base.Predicate;
-import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.w3c.dom.Attr;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -67,12 +65,21 @@ import java.util.stream.Collectors;
 public class XmlDocument {
 
     private static final String DEFAULT_SDK_VERSION = "1";
-    private static final int INVALID_SDK_VERSION = -1;
+
+    /** Returned by {@link #getApiLevelFromAttribute} for empty or malformed sdk versions. */
+    static final int INVALID_SDK_VERSION = -1;
+
     private static final AtomicLong NEXT_USER_DATA_KEY_ID = new AtomicLong();
     private static final String ORIGIN_FILE_TYPE_USER_DATA_KEY_PREFIX =
             XmlElement.class.getName() + ".originFileType#";
     private static final String EXPLICIT_MERGE_RULE_USER_DATA_KEY_PREFIX =
             XmlElement.class.getName() + ".explicitNonLibraryMergeRule#";
+    private static final String WILDCARD_PROCESSES_PERM_USER_DATA_KEY_PREFIX =
+            XmlElement.class.getName() + ".wildcardProcessesPermission#";
+    private static final String POST_VALIDATION_ONLY_PROCESSES_PERM_USER_DATA_KEY_PREFIX =
+            XmlElement.class.getName() + ".postValidationOnlyProcessesPermission#";
+    static final String CLONED_SOURCE_POSITION_USER_DATA_KEY =
+            XmlElement.class.getName() + ".clonedSourcePosition";
 
     /**
      * Clones and transforms an XML document.
@@ -137,6 +144,19 @@ public class XmlDocument {
     private final String mExplicitMergeRuleUserDataKey =
             EXPLICIT_MERGE_RULE_USER_DATA_KEY_PREFIX + NEXT_USER_DATA_KEY_ID.getAndIncrement();
 
+    // Per-XmlDocument userData key marking <deny-permission>/<allow-permission> children of a
+    // processless <processes> block so they remain <processes>-wide across multi-overlay merges.
+    @NotNull
+    private final String mWildcardProcessesPermissionUserDataKey =
+            WILDCARD_PROCESSES_PERM_USER_DATA_KEY_PREFIX + NEXT_USER_DATA_KEY_ID.getAndIncrement();
+
+    // Per-XmlDocument userData key marking <processes>-level permission directives retained only
+    // for PostValidator validation and removed immediately afterwards.
+    @NotNull
+    private final String mPostValidationOnlyProcessesPermissionUserDataKey =
+            POST_VALIDATION_ONLY_PROCESSES_PERM_USER_DATA_KEY_PREFIX
+                    + NEXT_USER_DATA_KEY_ID.getAndIncrement();
+
     @NotNull public Map<Element, NodeOperationType> originalNodeOperation = new HashMap<>();
 
     public XmlDocument(
@@ -156,6 +176,7 @@ public class XmlDocument {
         this.mNamespace = namespace;
         this.mModel = model;
         this.mReportBuilder = Preconditions.checkNotNull(reportBuilder);
+        syncEffectiveProcessPackage();
     }
 
     @NotNull
@@ -176,6 +197,35 @@ public class XmlDocument {
     @NotNull
     String getExplicitMergeRuleUserDataKey() {
         return mExplicitMergeRuleUserDataKey;
+    }
+
+    @NotNull
+    String getWildcardProcessesPermissionUserDataKey() {
+        return mWildcardProcessesPermissionUserDataKey;
+    }
+
+    @NotNull
+    String getPostValidationOnlyProcessesPermissionUserDataKey() {
+        return mPostValidationOnlyProcessesPermissionUserDataKey;
+    }
+
+    /**
+     * Stores concrete {@link ManifestSystemProperty.Document#PACKAGE} override and namespace
+     * metadata on {@link #mRootElement} (skipped for {@link Type#LIBRARY} so cached library DOMs
+     * remain untouched). {@link ManifestModel#resolveProcessKey} applies {@code override -> DOM
+     * package -> namespace} precedence so {@link XmlNode.NodeKey#fromXml}, {@code nodeIdOf}, and
+     * {@link XmlElement#getId} share a single source of truth.
+     */
+    private void syncEffectiveProcessPackage() {
+        if (mType == Type.LIBRARY) {
+            return;
+        }
+        ManifestModel.setRootPackageUserData(
+                mRootElement,
+                ManifestModel.PROCESS_PACKAGE_OVERRIDE_USER_DATA_KEY,
+                mSystemPropertyResolver.getValue(ManifestSystemProperty.Document.PACKAGE));
+        ManifestModel.setRootPackageUserData(
+                mRootElement, ManifestModel.PROCESS_PACKAGE_NAMESPACE_USER_DATA_KEY, mNamespace);
     }
 
     void setIgnoreLibraryInstrumentation(boolean ignoreLibraryInstrumentation) {
@@ -201,13 +251,8 @@ public class XmlDocument {
 
     /** Returns a pretty string representation of this document. */
     @NotNull
-    public static String prettyPrint(Document document) {
-        return XmlPrettyPrinter.prettyPrint(
-                document,
-                XmlFormatPreferences.defaults(),
-                XmlFormatStyle.get(document),
-                null, /* endOfLineSeparator */
-                false /* endWithNewLine */);
+    public static String prettyPrint(@NotNull Document document) {
+        return XmlPrettyPrinter.prettyPrint(document, false);
     }
 
     /**
@@ -313,7 +358,23 @@ public class XmlDocument {
     /** Returns the position of the specified {@link Node}. */
     @NotNull
     static SourcePosition getNodePosition(@NotNull Node xml) {
-        return PositionXmlParser.getPosition(xml);
+        SourcePosition pos = PositionXmlParser.getPosition(xml);
+        if (SourcePosition.UNKNOWN.equals(pos)) {
+            Object saved = xml.getUserData(CLONED_SOURCE_POSITION_USER_DATA_KEY);
+            if (saved instanceof SourcePosition) {
+                return (SourcePosition) saved;
+            }
+            if (xml instanceof Attr && ((Attr) xml).getOwnerElement() != null) {
+                saved =
+                        ((Attr) xml)
+                                .getOwnerElement()
+                                .getUserData(CLONED_SOURCE_POSITION_USER_DATA_KEY);
+                if (saved instanceof SourcePosition) {
+                    return (SourcePosition) saved;
+                }
+            }
+        }
+        return pos;
     }
 
     /**
@@ -330,6 +391,7 @@ public class XmlDocument {
     }
 
     public synchronized void resetRootNode() {
+        syncEffectiveProcessPackage();
         if (mRootNode.get() != null) {
             this.mRootNode.set(new XmlElement(mRootElement, this));
         }
@@ -607,28 +669,39 @@ public class XmlDocument {
             String propertyName,
             MergingReport.Builder mergingReportBuilder) {
         String rawValue = rawValueSupplier.get();
-        if (rawValue != null && !rawValue.equals(usedValueSupplier.get())) {
-            String warning =
-                    String.format(
-                            "uses-sdk:%1$s value (%2$s) specified in the manifest file is ignored."
-                                + " It is overridden by the value declared in the DSL or the"
-                                + " variant API, or 1 if not declared/present. Current value is"
-                                + " (%3$s).",
-                            propertyName, rawValueSupplier.get(), usedValueSupplier.get());
-            mergingReportBuilder.addMessage(
-                    new SourceFilePosition(getSourceFile(), usesSdk.getPosition()),
-                    MergingReport.Record.Severity.WARNING,
-                    warning);
+        if (rawValue != null) {
+            String usedValue = usedValueSupplier.get();
+            if (!rawValue.equals(usedValue)) {
+                String warning =
+                        String.format(
+                                "uses-sdk:%1$s value (%2$s) specified in the manifest file is"
+                                    + " ignored. It is overridden by the value declared in the DSL"
+                                    + " or the variant API, or 1 if not declared/present. Current"
+                                    + " value is (%3$s).",
+                                propertyName, rawValue, usedValue);
+                mergingReportBuilder.addMessage(
+                        new SourceFilePosition(getSourceFile(), usesSdk.getPosition()),
+                        MergingReport.Record.Severity.WARNING,
+                        warning);
+            }
         }
     }
 
     /**
      * Decodes a sdk version from either its decimal representation or from a platform code name.
+     *
+     * <p>Callers must handle {@link #INVALID_SDK_VERSION}; it is not a valid API level and must
+     * not be compared against other API levels.
+     *
      * @param attributeVersion the sdk version attribute as specified by users.
-     * @return the integer representation of the platform level.
+     * @return the integer representation of the platform level, or {@link #INVALID_SDK_VERSION} if
+     *     the attribute value is empty or is not a valid number. Unrecognized code names are
+     *     treated as a platform newer than any known one.
      */
-    private static int getApiLevelFromAttribute(@NotNull String attributeVersion) {
-        Preconditions.checkArgument(!Strings.isNullOrEmpty(attributeVersion));
+    static int getApiLevelFromAttribute(@NotNull String attributeVersion) {
+        if (attributeVersion.isEmpty()) {
+            return INVALID_SDK_VERSION;
+        }
         if (Character.isDigit(attributeVersion.charAt(0))) {
             try {
                 return AndroidVersion.fromString(attributeVersion)
@@ -717,20 +790,35 @@ public class XmlDocument {
                 return implicitElementKeys.build();
             }
         }
-        // same for minSdkVersion, if the library is using a code name, the application must
-        // also be using the same code name.
+        // Reading a manifest attribute records an invalid value via getExplicitVersionAttribute(),
+        // and build overrides are validated by ManifestMerger2.performSystemPropertiesInjection().
+        // Read both before the || below so an invalid thisMinSdkVersion does not suppress
+        // reporting an invalid libraryMinSdkVersion. Bail out before the code name and version
+        // comparisons, which would otherwise crash on an empty value or compare against
+        // INVALID_SDK_VERSION. As with an invalid targetSdkVersion above, this also skips adding
+        // implicit elements (e.g. permissions) for this library; the merge fails anyway, but with
+        // KEEP_GOING_AFTER_ERRORS the merged document will not contain them.
+        String thisMinSdkVersion = getMinSdkVersion(mergingReport);
         String libraryMinSdkVersion =
                 lowerPriorityDocument.getExplicitMinSdkVersionOrDefault(mergingReport);
+        int thisMinSdk = getApiLevelFromAttribute(thisMinSdkVersion);
+        int libraryMinSdk = getApiLevelFromAttribute(libraryMinSdkVersion);
+        if (thisMinSdk == INVALID_SDK_VERSION || libraryMinSdk == INVALID_SDK_VERSION) {
+            return implicitElementKeys.build();
+        }
+
+        // same for minSdkVersion, if the library is using a code name, the application must
+        // also be using the same code name.
         if (!Character.isDigit(libraryMinSdkVersion.charAt(0))) {
             // this is a code name, ensure this document uses the same code name.
-            if (!libraryMinSdkVersion.equals(getMinSdkVersion(mergingReport))) {
+            if (!libraryMinSdkVersion.equals(thisMinSdkVersion)) {
                 mergingReport.addMessage(
                         getSourceFile(),
                         MergingReport.Record.Severity.ERROR,
                         String.format(
                                 "uses-sdk:minSdkVersion %1$s cannot be different than version "
                                         + "%2$s declared in library %3$s",
-                                getMinSdkVersion(mergingReport),
+                                thisMinSdkVersion,
                                 libraryMinSdkVersion,
                                 lowerPriorityDocument.getSourceFile().print(false)));
                 return implicitElementKeys.build();
@@ -738,7 +826,7 @@ public class XmlDocument {
         }
 
         if (!disableMinSdkVersionCheck
-                && !checkUsesSdkMinVersion(lowerPriorityDocument, mergingReport)) {
+                && !checkUsesSdkMinVersion(lowerPriorityDocument, thisMinSdk, libraryMinSdk)) {
             String error =
                     String.format(
                             "uses-sdk:minSdkVersion %1$s cannot be smaller than version %2$s"
@@ -750,8 +838,8 @@ public class XmlDocument {
                                 + " %2$s,\n"
                                 + "\t\tor use tools:overrideLibrary=\"%4$s\" to force usage (may"
                                 + " lead to runtime failures)",
-                            getMinSdkVersion(mergingReport),
-                            lowerPriorityDocument.getExplicitMinSdkVersionOrDefault(mergingReport),
+                            thisMinSdkVersion,
+                            libraryMinSdkVersion,
                             lowerPriorityDocument.getSourceFile().print(false),
                             lowerPriorityDocument.getNamespace());
             if (usesSdk.isPresent()) {
@@ -839,13 +927,7 @@ public class XmlDocument {
      * otherwise.
      */
     private boolean checkUsesSdkMinVersion(
-            @NotNull XmlDocument lowerPriorityDocument,
-            @NotNull MergingReport.Builder mergingReport) {
-
-        int thisMinSdk = getApiLevelFromAttribute(getMinSdkVersion(mergingReport));
-        int libraryMinSdk =
-                getApiLevelFromAttribute(
-                        lowerPriorityDocument.getExplicitMinSdkVersionOrDefault(mergingReport));
+            @NotNull XmlDocument lowerPriorityDocument, int thisMinSdk, int libraryMinSdk) {
 
         // the merged document minSdk cannot be lower than a library
         if (thisMinSdk < libraryMinSdk) {

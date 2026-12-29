@@ -28,6 +28,8 @@ import com.google.wireless.android.sdk.stats.DeviceConnectedNotificationEvent
 import com.google.wireless.android.sdk.stats.DeviceConnectedNotificationEventLoggedIn
 import com.google.wireless.android.sdk.stats.DirectAccessUsageEvent
 import com.google.wireless.android.sdk.stats.DirectAccessUsageEventLoggedIn
+import com.google.wireless.android.sdk.stats.GeminiTelemetryEvent
+import com.google.wireless.android.sdk.stats.GeminiTelemetryEventLoggedIn
 import com.google.wireless.android.sdk.stats.GoogleLoginPluginEvent
 import com.google.wireless.android.sdk.stats.GoogleLoginPluginEventLoggedIn
 import com.google.wireless.android.sdk.stats.JourneyFinishedEvent
@@ -156,6 +158,10 @@ object EventTranslator {
 
       EventKind.GOOGLE_LOGIN_EVENT -> {
         translateGoogleLoginPluginEvent(event.googleLoginEvent)?.let { builder.googleLoginEvent = it } ?: return null
+      }
+
+      EventKind.GEMINI_TELEMETRY_EVENT -> {
+        translateGeminiTelemetryEvent(event.geminiTelemetryEvent)?.let { builder.geminiTelemetryEvent = it } ?: return null
       }
 
       else -> {
@@ -711,6 +717,52 @@ object EventTranslator {
             GoogleLoginPluginEventLoggedIn.LoginType.STARTUP_SIGNIN_DIALOG_LOGIN
           else -> GoogleLoginPluginEventLoggedIn.LoginType.UNKNOWN_TYPE
         }
+    }
+    return builder.build()
+  }
+
+  private fun translateGeminiTelemetryEvent(event: GeminiTelemetryEvent): GeminiTelemetryEventLoggedIn? {
+    if (!event.hasUiEvent() || !event.uiEvent.hasUserQueryStarted()) {
+      return null
+    }
+
+    val builder = GeminiTelemetryEventLoggedIn.newBuilder()
+    builder.uiEvent =
+      GeminiTelemetryEventLoggedIn.UiEvent.newBuilder()
+        .setUserQueryStarted(GeminiTelemetryEventLoggedIn.UiEvent.UserQueryStarted.getDefaultInstance())
+        .build()
+
+    if (event.hasEnvelope()) {
+      val envelopeBuilder = GeminiTelemetryEventLoggedIn.EventEnvelope.newBuilder()
+      if (event.envelope.hasAgentInfo() && event.envelope.agentInfo.hasAgentType()) {
+        val agentType =
+          when (event.envelope.agentInfo.agentType) {
+            GeminiTelemetryEvent.AgentInfo.AgentType.BUILT_IN -> GeminiTelemetryEventLoggedIn.AgentInfo.AgentType.BUILT_IN
+
+            GeminiTelemetryEvent.AgentInfo.AgentType.CLAUDE_CODE -> GeminiTelemetryEventLoggedIn.AgentInfo.AgentType.CLAUDE_CODE
+
+            GeminiTelemetryEvent.AgentInfo.AgentType.CODEX -> GeminiTelemetryEventLoggedIn.AgentInfo.AgentType.CODEX
+
+            GeminiTelemetryEvent.AgentInfo.AgentType.ANTIGRAVITY -> GeminiTelemetryEventLoggedIn.AgentInfo.AgentType.ANTIGRAVITY
+
+            GeminiTelemetryEvent.AgentInfo.AgentType.OPENCODE -> GeminiTelemetryEventLoggedIn.AgentInfo.AgentType.OPENCODE
+
+            GeminiTelemetryEvent.AgentInfo.AgentType.COPILOT -> GeminiTelemetryEventLoggedIn.AgentInfo.AgentType.COPILOT
+
+            GeminiTelemetryEvent.AgentInfo.AgentType.JETSKI -> GeminiTelemetryEventLoggedIn.AgentInfo.AgentType.JETSKI
+
+            GeminiTelemetryEvent.AgentInfo.AgentType.OTHER -> GeminiTelemetryEventLoggedIn.AgentInfo.AgentType.OTHER
+
+            else -> GeminiTelemetryEventLoggedIn.AgentInfo.AgentType.AGENT_TYPE_UNSPECIFIED
+          }
+        envelopeBuilder.agentInfo = GeminiTelemetryEventLoggedIn.AgentInfo.newBuilder().setAgentType(agentType).build()
+      }
+      if (event.envelope.hasModel()) {
+        envelopeBuilder.model = event.envelope.model
+      }
+      if (envelopeBuilder.hasAgentInfo() || envelopeBuilder.hasModel()) {
+        builder.envelope = envelopeBuilder.build()
+      }
     }
     return builder.build()
   }

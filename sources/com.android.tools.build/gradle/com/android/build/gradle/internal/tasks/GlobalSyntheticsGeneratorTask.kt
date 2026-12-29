@@ -44,7 +44,7 @@ import org.gradle.api.tasks.TaskProvider
  * breaking task avoidance for dynamic feature modules. This task generates them once as a "pre-baked" artifact. The standard dexing
  * pipeline must then be configured with a no-op consumer to skip redundant generation.
  *
- * Internally uses [com.android.builder.dexing.GlobalSyntheticsGeneratorTool] to bridge the R8 classloader boundary.
+ * Runs R8's global synthetics generator through [com.android.builder.dexing.R8Tools] in the isolated R8 ClassLoader.
  */
 @CacheableTask
 @BuildAnalyzer(primaryTaskCategory = TaskCategory.DEXING)

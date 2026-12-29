@@ -117,7 +117,8 @@ enum class StringOption(override val propertyName: String, stage: ApiStage) : Op
   // 30.0.0-beta02
   LINT_VERSION_OVERRIDE("android.experimental.lint.version", ApiStage.Experimental),
 
-  // R8: Allow override of the compiler version.
+  // R8: version of com.android.tools:r8 to download and run. Default: the version AGP was built with.
+  // Must match AGP's R8 major version unless android.r8.ignoreVersionCompatibilityCheck=true.
   R8_VERSION_OVERRIDE("android.r8.versionOverride", ApiStage.Experimental),
 
   // User-specified flag to override the emulator gpu mode for Gradle Managed Devices,

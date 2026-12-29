@@ -68,10 +68,16 @@ interface LintModelVariant {
 
   /** Files listing any D8 backported desugared methods or core library desugared methods. */
   val desugaredMethodsFiles: Collection<File>
+
+  /** Optional klib dependency files (such as Kotlin Multiplatform metadata klibs) for non-JVM / common Kotlin Multiplatform variants. */
+  val klibs: List<File>
+    get() = emptyList()
 }
 
 /** mainArtifactOrNull is the "main" artifact if it being analyzed by lint, or null if not. */
-class DefaultLintModelVariant(
+class DefaultLintModelVariant
+@JvmOverloads
+constructor(
   override val module: LintModelModule,
   override val name: String,
   override val useSupportLibraryVectorDrawables: Boolean,
@@ -107,6 +113,7 @@ class DefaultLintModelVariant(
   override val libraryResolver: LintModelLibraryResolver,
   override val partialResultsDir: File?,
   override val desugaredMethodsFiles: Collection<File>,
+  override val klibs: List<File> = emptyList(),
 ) : LintModelVariant {
   override fun toString(): String = name
 

@@ -17,6 +17,7 @@
 package com.android.build.gradle.internal.tasks
 
 import com.android.build.gradle.internal.component.ApkCreationConfig
+import com.android.build.gradle.internal.errors.MessageReceiverImpl
 import com.android.build.gradle.internal.profile.ProfileAwareWorkAction
 import com.android.build.gradle.internal.scope.InternalArtifactType
 import com.android.build.gradle.internal.services.Aapt2Input
@@ -24,7 +25,9 @@ import com.android.build.gradle.internal.services.getAapt2Executable
 import com.android.build.gradle.internal.signing.SigningConfigDataProvider
 import com.android.build.gradle.internal.signing.SigningInputs
 import com.android.build.gradle.internal.tasks.factory.VariantTaskCreationAction
+import com.android.build.gradle.internal.utils.setDisallowChanges
 import com.android.build.gradle.options.BooleanOption
+import com.android.build.gradle.options.SyncOptions
 import com.android.buildanalyzer.common.TaskCategory
 import com.android.tools.build.bundletool.androidtools.Aapt2Command
 import com.android.tools.build.bundletool.commands.BuildApksCommand
@@ -34,10 +37,12 @@ import java.io.File
 import java.util.concurrent.ForkJoinPool
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.logging.Logging
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.Nested
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
@@ -63,6 +68,10 @@ abstract class BundleToApkTask : NonIncrementalTask(), SigningInputs, UsesSignin
 
   @get:Input abstract val enableLocalTesting: Property<Boolean>
 
+  @get:Internal abstract val suppressWeakSigningKeyWarning: Property<Boolean>
+
+  @get:Internal abstract val errorFormatMode: Property<SyncOptions.ErrorFormatMode>
+
   override fun doTaskAction() {
     workerExecutor.noIsolation().submit(BundleToolRunnable::class.java) {
       it.initializeFromBaseTask(this)
@@ -72,6 +81,7 @@ abstract class BundleToApkTask : NonIncrementalTask(), SigningInputs, UsesSignin
       signingConfigData
         .resolve { signingConfigEncryptionService.orNull }
         ?.let { config ->
+          it.signingConfigName.set(config.name)
           it.keystoreType.set(config.storeType)
           it.keystoreFile.set(config.storeFile)
           it.keystorePassword.set(config.storePassword)
@@ -79,6 +89,8 @@ abstract class BundleToApkTask : NonIncrementalTask(), SigningInputs, UsesSignin
           it.keyPassword.set(config.keyPassword)
         }
       it.enableLocalTesting.set(enableLocalTesting)
+      it.suppressWeakSigningKeyWarning.set(suppressWeakSigningKeyWarning)
+      it.errorFormatMode.set(errorFormatMode)
     }
   }
 
@@ -87,12 +99,15 @@ abstract class BundleToApkTask : NonIncrementalTask(), SigningInputs, UsesSignin
     abstract val bundleFile: RegularFileProperty
     abstract val aapt2File: Property<File>
     abstract val outputFile: RegularFileProperty
+    abstract val signingConfigName: Property<String>
     abstract val keystoreType: Property<String>
     abstract val keystoreFile: Property<File>
     abstract val keystorePassword: Property<String>
     abstract val keyAlias: Property<String>
     abstract val keyPassword: Property<String>
     abstract val enableLocalTesting: Property<Boolean>
+    abstract val suppressWeakSigningKeyWarning: Property<Boolean>
+    abstract val errorFormatMode: Property<SyncOptions.ErrorFormatMode>
   }
 
   abstract class BundleToolRunnable : ProfileAwareWorkAction<Params>() {
@@ -111,6 +126,9 @@ abstract class BundleToApkTask : NonIncrementalTask(), SigningInputs, UsesSignin
             keystorePassword = parameters.keystorePassword.orNull,
             keyAlias = parameters.keyAlias.orNull,
             keyPassword = parameters.keyPassword.orNull,
+            signingConfigName = parameters.signingConfigName.orNull,
+            suppressWeakSigningKeyWarning = parameters.suppressWeakSigningKeyWarning.get(),
+            messageReceiver = MessageReceiverImpl(parameters.errorFormatMode.get(), Logging.getLogger(BundleToApkTask::class.java)),
           )
           .setLocalTestingMode(parameters.enableLocalTesting.get())
           .setEnableApkSerializerWithoutBundleRecompression(true)
@@ -147,6 +165,10 @@ abstract class BundleToApkTask : NonIncrementalTask(), SigningInputs, UsesSignin
       creationConfig.signingConfig?.let { config -> task.signingKeystoreFile.from(config.storeFile.map { listOf(it) }.orElse(emptyList())) }
       task.signingKeystoreFile.disallowChanges()
       task.enableLocalTesting.set(creationConfig.services.projectOptions[BooleanOption.ENABLE_LOCAL_TESTING])
+      task.suppressWeakSigningKeyWarning.setDisallowChanges(
+        creationConfig.debuggable || creationConfig.services.projectOptions[BooleanOption.SUPPRESS_WEAK_SIGNING_KEY_WARNING]
+      )
+      task.errorFormatMode.setDisallowChanges(SyncOptions.getErrorFormatMode(creationConfig.services.projectOptions))
     }
   }
 }

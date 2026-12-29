@@ -137,7 +137,7 @@ class AvdManager(
 
     val hardwareConfig = defaultHardwareConfig()
     hardwareConfig.putAll(HardwareProperties.getHardwareProperties(device))
-    EmulatedProperties.restrictDefaultRamSize(hardwareConfig)
+    EmulatedProperties.restrictDefaultRamSize(hardwareConfig, device)
 
     val deviceFolder = AvdInfo.getDefaultAvdFolder(avdManager, deviceName, false)
 

@@ -18,6 +18,7 @@ package com.android.builder.dexing
 
 import com.android.tools.r8.Version
 
+/** Only compile-time constants here: AGP reads them outside the isolated R8 ClassLoader, where R8 is not available at runtime. */
 object R8Version {
   const val VERSION_AGP_WAS_SHIPPED_WITH = Version.LABEL
 }

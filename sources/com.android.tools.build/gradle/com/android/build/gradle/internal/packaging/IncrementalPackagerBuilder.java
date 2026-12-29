@@ -20,14 +20,19 @@ import com.android.annotations.NonNull;
 import com.android.annotations.Nullable;
 import com.android.build.gradle.internal.signing.SigningConfigData;
 import com.android.build.gradle.internal.signing.SigningConfigVersions;
+import com.android.build.gradle.options.BooleanOption;
 import com.android.builder.files.RelativeFile;
 import com.android.builder.files.SerializableChange;
 import com.android.builder.internal.packaging.ApkFlinger;
 import com.android.builder.internal.packaging.IncrementalPackager;
+import com.android.ide.common.blame.Message;
+import com.android.ide.common.blame.MessageReceiver;
+import com.android.ide.common.blame.SourceFilePosition;
 import com.android.ide.common.resources.FileStatus;
 import com.android.ide.common.signing.CertificateInfo;
 import com.android.ide.common.signing.KeystoreHelper;
 import com.android.ide.common.signing.KeytoolException;
+import com.android.ide.common.signing.SigningKeyValidator;
 import com.android.tools.build.apkzlib.sign.SigningOptions;
 import com.android.tools.build.apkzlib.zfile.ApkCreatorFactory;
 import com.android.tools.build.apkzlib.zfile.NativeLibrariesPackagingMode;
@@ -49,6 +54,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
 import java.util.function.Predicate;
+import org.slf4j.LoggerFactory;
 
 /**
  * Factory class to create instances of {@link IncrementalPackager}. Since there are many options
@@ -156,6 +162,33 @@ public class IncrementalPackagerBuilder {
             @NonNull SigningConfigVersions signingConfigVersions,
             int minSdk,
             @Nullable byte[] sdkDependencyData) {
+        return withSigning(
+                signingConfig,
+                signingConfigVersions,
+                minSdk,
+                sdkDependencyData,
+                /* suppressWeakSigningKeyWarning= */ false,
+                /* messageReceiver= */ null);
+    }
+
+    /**
+     * Sets the signing configuration information for the incremental packager and validates signing
+     * key strength unless suppressed.
+     *
+     * @param signingConfig the signing config; if {@code null} then the APK will not be signed
+     * @param minSdk the minimum SDK
+     * @param suppressWeakSigningKeyWarning whether to suppress weak signing key warnings
+     * @param messageReceiver optional receiver for structured warning messages
+     * @return {@code this} for use with fluent-style notation
+     */
+    @NonNull
+    public IncrementalPackagerBuilder withSigning(
+            @Nullable SigningConfigData signingConfig,
+            @NonNull SigningConfigVersions signingConfigVersions,
+            int minSdk,
+            @Nullable byte[] sdkDependencyData,
+            boolean suppressWeakSigningKeyWarning,
+            @Nullable MessageReceiver messageReceiver) {
         if (signingConfig == null) {
             return this;
         }
@@ -175,6 +208,22 @@ public class IncrementalPackagerBuilder {
                                     signingConfig.getKeyPassword(), error, "keyPassword"),
                             Preconditions.checkNotNull(
                                     signingConfig.getKeyAlias(), error, "keyAlias"));
+            if (!suppressWeakSigningKeyWarning) {
+                String warning =
+                        SigningKeyValidator.validateAndFormatWarning(
+                                certificateInfo,
+                                signingConfig.getName(),
+                                signingConfig.getKeyAlias(),
+                                BooleanOption.SUPPRESS_WEAK_SIGNING_KEY_WARNING.getPropertyName());
+                if (warning != null) {
+                    if (messageReceiver != null) {
+                        messageReceiver.receiveMessage(new Message(Message.Kind.WARNING, warning, SourceFilePosition.UNKNOWN));
+                    } else {
+                        LoggerFactory.getLogger(IncrementalPackagerBuilder.class)
+                                .warn("WARNING: " + warning);
+                    }
+                }
+            }
 
             boolean enableV1Signing = signingConfigVersions.getEnableV1Signing();
             boolean enableV2Signing = signingConfigVersions.getEnableV2Signing();

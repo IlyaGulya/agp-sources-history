@@ -21,6 +21,7 @@ import com.android.build.gradle.internal.services.R8ClassloaderBuildService
 import com.android.builder.dexing.R8Tools
 import com.android.builder.dexing.R8Version
 import java.io.File
+import java.lang.reflect.InvocationTargetException
 import java.util.Collections
 import java.util.IdentityHashMap
 import org.gradle.api.provider.Property
@@ -55,10 +56,17 @@ internal inline fun <T> withR8ClassLoader(
  * Returns the [R8Tools] loaded by the isolated [r8ClassLoader] (next to the Maven-resolved R8).
  *
  * The isolated implementation is created by name because AGP's code can only refer to its own copy of `R8ToolsImpl`. [R8Tools] is loaded
- * from AGP's ClassLoader on both sides, so the result can be used without reflection.
+ * from AGP's ClassLoader on both sides, so the result can be used without reflection. Linkage and reflection errors while loading or
+ * instantiating the implementation are reported as in [wrapIsolatedR8Failures].
  */
-internal fun createR8Tools(r8ClassLoader: ClassLoader): R8Tools =
-  r8ClassLoader.loadClass("com.android.builder.dexing.R8ToolsImpl").getConstructor().newInstance() as R8Tools
+internal fun createR8Tools(r8ClassLoader: ClassLoader): R8Tools = wrapIsolatedR8Failures {
+  try {
+    r8ClassLoader.loadClass("com.android.builder.dexing.R8ToolsImpl").getConstructor().newInstance() as R8Tools
+  } catch (e: InvocationTargetException) {
+    // newInstance wraps whatever the constructor throws; rethrow the original so linkage and reflection failures are reported directly.
+    throw e.targetException
+  }
+}
 
 /**
  * Runs [block], which calls into [R8Tools] created for [r8ClassLoader].
@@ -77,7 +85,7 @@ internal inline fun <T> wrapIsolatedR8Failures(block: () -> T): T {
 internal fun wrapR8CompatibilityFailure(error: Throwable): RuntimeException? {
   val compatibilityCause = findR8CompatibilityCause(error) ?: return null
   val shippedVersion = R8Version.VERSION_AGP_WAS_SHIPPED_WITH
-  return RuntimeException(
+  return R8CompatibilityException(
     "Failed to execute R8 via isolated ClassLoader (likely an incompatible R8 version; " +
       "AGP was compiled against R8 $shippedVersion). If you overrode the R8 version, remove the override or " +
       "use a compatible R8 version from the same major version: $compatibilityCause",
@@ -85,10 +93,15 @@ internal fun wrapR8CompatibilityFailure(error: Throwable): RuntimeException? {
   )
 }
 
+private class R8CompatibilityException(message: String, cause: Throwable) : RuntimeException(message, cause)
+
 private fun findR8CompatibilityCause(error: Throwable): Throwable? {
   val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
   var current: Throwable? = error
   while (current != null && visited.add(current)) {
+    if (current is R8CompatibilityException) {
+      return null
+    }
     if (current is LinkageError || current is NoSuchMethodException || current is NoSuchFieldException) {
       return current
     }

@@ -102,7 +102,6 @@ abstract class BuildAnalyzerService : BuildService<BuildAnalyzerService.Paramete
       partialResults.saveToDir(partialResultsOutputDir)
 
       AndroidGradlePluginAttributionData(
-        tasksSharingOutput = parameters.tasksSharingOutputs.get(),
         garbageCollectionData = gcData,
         buildSrcPlugins = getBuildSrcPlugins(this.javaClass.classLoader),
         javaInfo = parameters.javaInfo.get(),
@@ -123,8 +122,6 @@ abstract class BuildAnalyzerService : BuildService<BuildAnalyzerService.Paramete
   interface Parameters : BuildServiceParameters {
 
     val attributionFileLocation: Property<String>
-
-    val tasksSharingOutputs: MapProperty<String, List<String>>
 
     val javaInfo: Property<JavaInfo>
 

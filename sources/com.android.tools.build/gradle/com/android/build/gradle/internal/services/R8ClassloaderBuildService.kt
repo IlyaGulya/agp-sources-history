@@ -16,10 +16,13 @@
 
 package com.android.build.gradle.internal.services
 
+import com.android.builder.dexing.R8Tools
 import com.google.common.annotations.VisibleForTesting
 import java.io.File
 import java.net.URL
 import java.net.URLClassLoader
+import java.util.Collections
+import java.util.Enumeration
 import java.util.concurrent.ConcurrentHashMap
 import javax.annotation.concurrent.ThreadSafe
 import org.gradle.api.Project
@@ -100,8 +103,27 @@ abstract class R8ClassloaderBuildService : BuildService<BuildServiceParameters.N
      */
     private const val MAIN_DEX_LIST_EXCEPTION_CLASS = "com.android.builder.multidex.D8MainDexList\$MainDexListException"
 
+    private const val R8_PACKAGE_PREFIX = "com.android.tools.r8."
+
+    /**
+     * Resources shipped inside the R8 jar that R8 reads through its own [ClassLoader]. They must never fall back to (or be merged with) an
+     * R8 jar on AGP's parent ClassLoader.
+     */
+    private val ISOLATED_R8_RESOURCES =
+      setOf(
+        "r8-version.properties",
+        "resources/api_database.ser",
+        "resources/hidden.api.txt",
+        "resources/hidden.jar.txt",
+        "resources/missing.api.txt",
+      )
+
+    private fun isIsolatedR8Resource(name: String): Boolean =
+      name.startsWith("com/android/tools/r8/") || name.startsWith("META-INF/services/$R8_PACKAGE_PREFIX") || name in ISOLATED_R8_RESOURCES
+
     private fun shouldLoadChildFirst(name: String): Boolean {
-      if (name.startsWith("com.android.tools.r8.")) {
+      if (name.startsWith(R8_PACKAGE_PREFIX)) {
+        // AGP no longer ships R8. This only stops an R8 on the buildscript classpath from being used instead of the Maven one.
         return true
       }
       if (name.startsWith("com.android.builder.dexing.")) {
@@ -116,12 +138,10 @@ abstract class R8ClassloaderBuildService : BuildService<BuildServiceParameters.N
     /** Creates a new isolated [URLClassLoader] for the provided [files]. */
     fun createClassLoader(files: Collection<File>): URLClassLoader {
       val builderR8Url =
-        try {
-          Class.forName("com.android.builder.dexing.R8Tool").protectionDomain?.codeSource?.location
-        } catch (_: Throwable) {
-          null
+        checkNotNull(R8Tools::class.java.protectionDomain?.codeSource?.location) {
+          "Cannot locate AGP's builder-r8 jar for the isolated R8 ClassLoader"
         }
-      val urls = (files.map { it.canonicalFile.toURI().toURL() } + listOfNotNull(builderR8Url)).toTypedArray()
+      val urls = (files.map { it.toURI().toURL() } + builderR8Url).toTypedArray()
       return R8ClassLoader(urls, R8ClassloaderBuildService::class.java.classLoader)
     }
   }
@@ -143,7 +163,12 @@ abstract class R8ClassloaderBuildService : BuildService<BuildServiceParameters.N
           if (shouldLoadChildFirst(name)) {
             try {
               c = findClass(name)
-            } catch (_: ClassNotFoundException) {
+            } catch (e: ClassNotFoundException) {
+              if (name.startsWith(R8_PACKAGE_PREFIX)) {
+                // Never fall back to parent for R8 classes: if an R8 jar is also on the buildscript classpath, missing classes must fail
+                // cleanly rather than mixing classes from two different R8 versions.
+                throw e
+              }
               // Fall back to parent
             }
           }
@@ -156,6 +181,41 @@ abstract class R8ClassloaderBuildService : BuildService<BuildServiceParameters.N
         }
         return c
       }
+    }
+
+    override fun getResource(name: String): URL? {
+      findResource(name)?.let {
+        return it
+      }
+      if (isIsolatedR8Resource(name)) {
+        return null
+      }
+      val parentLoader = parent
+      return if (parentLoader != null) parentLoader.getResource(name) else getSystemResource(name)
+    }
+
+    override fun getResources(name: String): Enumeration<URL> {
+      val childResources = findResources(name).toList()
+      if (isIsolatedR8Resource(name)) {
+        return Collections.enumeration(childResources)
+      }
+      val parentResources = (parent?.getResources(name) ?: getSystemResources(name)).toList()
+      if (childResources.isEmpty()) {
+        return Collections.enumeration(parentResources)
+      }
+      val combined = ArrayList<URL>(childResources.size + parentResources.size)
+      val seen = HashSet<String>(childResources.size + parentResources.size)
+      for (url in childResources) {
+        if (seen.add(url.toExternalForm())) {
+          combined.add(url)
+        }
+      }
+      for (url in parentResources) {
+        if (seen.add(url.toExternalForm())) {
+          combined.add(url)
+        }
+      }
+      return Collections.enumeration(combined)
     }
   }
 

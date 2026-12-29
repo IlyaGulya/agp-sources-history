@@ -37,6 +37,7 @@ import com.android.build.gradle.internal.profile.NoOpAnalyticsConfiguratorServic
 import com.android.build.gradle.internal.profile.NoOpAnalyticsService
 import com.android.build.gradle.internal.projectIsolationActive
 import com.android.build.gradle.internal.r8.R8FromMaven
+import com.android.build.gradle.internal.r8.checkForBuildscriptR8Dependency
 import com.android.build.gradle.internal.registerDependencyCheck
 import com.android.build.gradle.internal.res.Aapt2FromMaven.Companion.create
 import com.android.build.gradle.internal.scope.ProjectInfo
@@ -155,17 +156,19 @@ abstract class AndroidPluginBaseServices(
       NoOpAnalyticsService.RegistrationAction(project).execute()
     }
 
-    SyncIssueReporterImpl.GlobalSyncIssueService.RegistrationAction(
-        project,
-        SyncOptions.getModelQueryMode(projectOptions),
-        SyncOptions.getErrorFormatMode(projectOptions),
-        androidProblemReporterProviderService,
-        SyncOptions.getSyncWarningSuppression(projectOptions),
-      )
-      .execute()
+    val globalSyncIssueService =
+      SyncIssueReporterImpl.GlobalSyncIssueService.RegistrationAction(
+          project,
+          SyncOptions.getModelQueryMode(projectOptions),
+          SyncOptions.getErrorFormatMode(projectOptions),
+          androidProblemReporterProviderService,
+          SyncOptions.getSyncWarningSuppression(projectOptions),
+        )
+        .execute()
 
     registerDependencyCheck(project, projectOptions)
     checkPathForErrors()
+    checkForBuildscriptR8Dependency(project, { globalSyncIssueService.get() }, buildFeatures.projectIsolationActive())
     val attributionFileLocation = projectOptions.get(StringOption.IDE_ATTRIBUTION_FILE_LOCATION)
     if (attributionFileLocation != null) {
       BuildAnalyzerService.RegistrationAction(

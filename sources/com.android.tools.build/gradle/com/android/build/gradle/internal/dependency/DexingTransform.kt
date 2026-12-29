@@ -39,8 +39,9 @@ import com.android.build.gradle.tasks.toSerializable
 import com.android.builder.dexing.ClassFileInput
 import com.android.builder.dexing.ClassFileInputs
 import com.android.builder.dexing.DependencyGraphUpdater
-import com.android.builder.dexing.DexFilePerClassFile
 import com.android.builder.dexing.MutableDependencyGraph
+import com.android.builder.dexing.getDexOutputRelativePath
+import com.android.builder.dexing.getGlobalSyntheticOutputRelativePath
 import com.android.builder.dexing.isJarFile
 import com.android.builder.files.SerializableFileChanges
 import com.android.utils.FileUtils
@@ -183,9 +184,9 @@ abstract class BaseDexingTransform<T : BaseDexingTransform.Parameters> : Transfo
       .forEach { classFile ->
         val classFileRelativePath = classFile.toRelativeString(inputDir)
         // Output mode must be DexFilePerClassFile (see the `process` method)
-        DexFilePerClassFile.getDexOutputRelativePath(classFileRelativePath).let { FileUtils.deleteIfExists(dexOutputDir.resolve(it)) }
+        getDexOutputRelativePath(classFileRelativePath).let { FileUtils.deleteIfExists(dexOutputDir.resolve(it)) }
         globalSyntheticsOutputDir?.let {
-          DexFilePerClassFile.getGlobalSyntheticOutputRelativePath(classFileRelativePath).let {
+          getGlobalSyntheticOutputRelativePath(classFileRelativePath).let {
             FileUtils.deleteIfExists(globalSyntheticsOutputDir.resolve(it))
           }
         }

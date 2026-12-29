@@ -129,8 +129,10 @@ fun JavaCompile.configurePropertiesForAnnotationProcessing(creationConfig: JavaC
 
   // Lock the annotation processor arguments so they can't be modified anymore
   val processorOptions = creationConfig.annotationProcessor
-  processorOptions.arguments.disallowChanges()
-  (processorOptions as AnnotationProcessorImpl).argumentProviders.lock()
+  if (processorOptions != null) {
+    processorOptions.arguments.disallowChanges()
+    (processorOptions as AnnotationProcessorImpl).argumentProviders.lock()
+  }
 
   // Add annotation processor arguments to javac
   if (creationConfig.useBuiltInKaptSupport) {
@@ -138,7 +140,7 @@ fun JavaCompile.configurePropertiesForAnnotationProcessing(creationConfig: JavaC
     // Note that the `kotlin-kapt` plugin already handles this, so here we only need to
     // take care of built-in Kapt.
     options.compilerArgs.add("-proc:none")
-  } else {
+  } else if (processorOptions != null) {
     options.compilerArgumentProviders.add(
       CommandLineArgumentProviderAdapter(processorOptions.finalListOfClassNames, processorOptions.arguments)
     )

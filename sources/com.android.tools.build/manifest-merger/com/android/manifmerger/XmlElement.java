@@ -74,7 +74,7 @@ import java.util.stream.Collectors;
  */
 public class XmlElement extends OrphanXmlElement {
 
-    private static final ImmutableSet<String> ATTRIBUTE_OPERATION_CONSTANT_NAMES =
+    static final ImmutableSet<String> ATTRIBUTE_OPERATION_CONSTANT_NAMES =
             Arrays.stream(AttributeOperationType.values())
                     .map(Enum::name)
                     .collect(ImmutableSet.toImmutableSet());
@@ -88,7 +88,7 @@ public class XmlElement extends OrphanXmlElement {
                     ManifestModel.NodeTypes.RECEIVER,
                     ManifestModel.NodeTypes.PROVIDER);
 
-    private static final UserDataHandler COPYING_USER_DATA_HANDLER =
+    static final UserDataHandler COPYING_USER_DATA_HANDLER =
             new UserDataHandler() {
                 @Override
                 public void handle(short operation, String key, Object data, Node src, Node dst) {
@@ -122,7 +122,7 @@ public class XmlElement extends OrphanXmlElement {
         this(xml, document, document.getFileType(), false);
     }
 
-    private XmlElement(
+    XmlElement(
             @NotNull Element xml,
             @NotNull XmlDocument document,
             @NotNull XmlDocument.Type defaultOriginFileType) {
@@ -159,6 +159,30 @@ public class XmlElement extends OrphanXmlElement {
         }
         mAttributes = buildXmlAttributes(namedNodeMap);
         mMergeableChildren = initMergeableChildren();
+    }
+
+    @Override
+    @Nullable
+    public String getKey() {
+        // When a lower-priority tools:node="removeAll" is propagated onto a surviving element,
+        // the DOM attribute reads remove_all while originalNodeOperation holds its real operation.
+        if ((isA(ManifestModel.NodeTypes.PROCESS) || isA(ManifestModel.NodeTypes.MEMORY_BUDGET))
+                && mDocument.originalNodeOperation.containsKey(getXml())
+                && getEffectiveOperationType(this) != NodeOperationType.REMOVE_ALL) {
+            return isA(ManifestModel.NodeTypes.PROCESS)
+                    ? ManifestModel.resolveProcessKey(getXml())
+                    : ManifestModel.MemoryBudgetSelector.fromElement(getXml()).toKey();
+        }
+        return super.getKey();
+    }
+
+    @Override
+    @NotNull
+    public NodeKey getId() {
+        if (isA(ManifestModel.NodeTypes.PROCESS) || isA(ManifestModel.NodeTypes.MEMORY_BUDGET)) {
+            return NodeKeys.nodeIdOf(getXml(), getKey());
+        }
+        return super.getId();
     }
 
     /**
@@ -495,7 +519,7 @@ public class XmlElement extends OrphanXmlElement {
     }
 
     @Nullable
-    private Node insertBefore(
+    Node insertBefore(
             Node newChild, Node refChild, @NotNull XmlDocument.Type defaultOriginFileType) {
         Node nodeBeingInserted = getXml().insertBefore(newChild, refChild);
         if (nodeBeingInserted instanceof Element) {
@@ -527,7 +551,7 @@ public class XmlElement extends OrphanXmlElement {
     }
 
     @Nullable
-    private Node appendChild(Node newChild, @NotNull XmlDocument.Type defaultOriginFileType) {
+    Node appendChild(Node newChild, @NotNull XmlDocument.Type defaultOriginFileType) {
         Node nodeBeingAppended = getXml().appendChild(newChild);
         if (nodeBeingAppended instanceof Element) {
             Element element = (Element) nodeBeingAppended;
@@ -1018,17 +1042,82 @@ public class XmlElement extends OrphanXmlElement {
             @NotNull XmlElement lowerPriorityNode,
             @NotNull MergingReport.Builder mergingReport,
             @NotNull ManifestMerger2.ProcessCancellationChecker processCancellationChecker) {
+        if (isA(ManifestModel.NodeTypes.PROCESSES)
+                && (ProcessesPermissionMerger.hasDirectProcessPermissionChild(this)
+                        || ProcessesPermissionMerger.hasDirectProcessPermissionChild(
+                                lowerPriorityNode))) {
+            ProcessesPermissionMerger.merge(
+                    this, lowerPriorityNode, mergingReport, processCancellationChecker);
+            return;
+        }
+        List<RemoveAllMarker> preExistingRemoveAllMarkers = snapshotRemoveAllMarkers();
+        List<XmlElement> preExistingChildren = getMergeableElements();
+        List<XmlElement> preExistingBudgets =
+                getAllNodesByType(ManifestModel.NodeTypes.MEMORY_BUDGET);
+        List<XmlElement> addedLowerPriorityBudgets = new ArrayList<>();
+        List<kotlin.Pair<XmlElement, Optional<XmlElement>>> deferredRemoveAlls = null;
         var mappedNodes =
                 mapMergingElements(
-                        lowerPriorityNode, this, processCancellationChecker, mergingReport);
+                        lowerPriorityNode,
+                        this,
+                        processCancellationChecker,
+                        mergingReport,
+                        child ->
+                                isMultiKeyRemoveAllTargetType(child.getType())
+                                        && shouldIgnore(
+                                                child, mergingReport, preExistingRemoveAllMarkers));
         for (var pair : mappedNodes) {
             var lowerPriorityChild = pair.getFirst();
             var matchingNode = pair.getSecond();
             processCancellationChecker.check();
-            if (shouldIgnore(lowerPriorityChild, mergingReport)) {
+            if (!isMultiKeyRemoveAllTargetType(lowerPriorityChild.getType())
+                    && shouldIgnore(
+                            lowerPriorityChild, mergingReport, preExistingRemoveAllMarkers)) {
                 continue;
             }
-            mergeChild(lowerPriorityChild, mergingReport, matchingNode, processCancellationChecker);
+            if (isMultiKeyRemoveAllTargetType(lowerPriorityChild.getType())
+                    && lowerPriorityChild.getOperationType() == NodeOperationType.REMOVE_ALL) {
+                // Apply after same-manifest siblings so a propagated remove_all neither rejects
+                // later siblings nor overwrites a matched higher element's operation before merge.
+                if (deferredRemoveAlls == null) {
+                    deferredRemoveAlls = new ArrayList<>();
+                }
+                deferredRemoveAlls.add(pair);
+                continue;
+            }
+            if (matchingNode.isEmpty()
+                    && lowerPriorityChild.isA(ManifestModel.NodeTypes.MEMORY_BUDGET)) {
+                addedLowerPriorityBudgets.add(addElement(lowerPriorityChild, mergingReport));
+            } else if (matchingNode.isEmpty()
+                    && isA(ManifestModel.NodeTypes.PROCESS)
+                    && ProcessesPermissionMerger.isProcessPermission(lowerPriorityChild)) {
+                // Place lower-priority permissions before higher-priority ones so higher wins
+                // under Android's sequential ParsedProcessUtils evaluation.
+                Node insertionRef =
+                        ProcessesPermissionMerger.findFirstPermissionAnchor(preExistingChildren);
+                XmlElement addedPermission =
+                        addElementBefore(lowerPriorityChild, insertionRef, mergingReport);
+                ProcessesPermissionMerger.copySubtreeSourcePositions(
+                        lowerPriorityChild.getXml(), addedPermission.getXml());
+            } else {
+                mergeChild(
+                        lowerPriorityChild,
+                        mergingReport,
+                        matchingNode,
+                        processCancellationChecker);
+            }
+        }
+        if (deferredRemoveAlls != null) {
+            for (var pair : deferredRemoveAlls) {
+                mergeChild(
+                        pair.getFirst(),
+                        mergingReport,
+                        pair.getSecond(),
+                        processCancellationChecker);
+            }
+        }
+        if (!preExistingBudgets.isEmpty() && !addedLowerPriorityBudgets.isEmpty()) {
+            MemoryBudgetOrdering.reorder(this, preExistingBudgets, addedLowerPriorityBudgets);
         }
     }
 
@@ -1066,7 +1155,7 @@ public class XmlElement extends OrphanXmlElement {
      *     merged.
      * @param processCancellationChecker checks if the request to merge is cancelled.
      */
-    private void mergeChild(
+    void mergeChild(
             @NotNull XmlElement lowerPriorityChild,
             @NotNull MergingReport.Builder mergingReport,
             Optional<XmlElement> thisChildOptional,
@@ -1208,8 +1297,10 @@ public class XmlElement extends OrphanXmlElement {
      *     merging.
      * @return true if the element should be ignored, false otherwise.
      */
-    private boolean shouldIgnore(
-            @NotNull XmlElement lowerPriorityChild, @NotNull MergingReport.Builder mergingReport) {
+    boolean shouldIgnore(
+            @NotNull XmlElement lowerPriorityChild,
+            @NotNull MergingReport.Builder mergingReport,
+            @NotNull List<RemoveAllMarker> preExistingRemoveAllMarkers) {
 
         if (lowerPriorityChild.getType().getMergeType() == MergeType.IGNORE) {
             return true;
@@ -1230,6 +1321,24 @@ public class XmlElement extends OrphanXmlElement {
         if (isLibraryDisallowedNodeRemovalElement(lowerPriorityChild)) {
             warnIgnoredLibraryRemovalElement(lowerPriorityChild, mergingReport);
             return true;
+        }
+
+        if (isMultiKeyRemoveAllTargetType(lowerPriorityChild.getType())) {
+            for (RemoveAllMarker marker : preExistingRemoveAllMarkers) {
+                if (!marker.element.isA(lowerPriorityChild.getType())) {
+                    continue;
+                }
+                if (marker.selector == null || marker.selector.appliesTo(lowerPriorityChild)) {
+                    mergingReport
+                            .getActionRecorder()
+                            .recordNodeAction(
+                                    marker.element,
+                                    Actions.ActionType.REJECTED,
+                                    lowerPriorityChild);
+                    return true;
+                }
+            }
+            return false;
         }
 
         // do we have an element of the same type of that child with no key ?
@@ -1270,7 +1379,8 @@ public class XmlElement extends OrphanXmlElement {
      * @param mergingReport the merging report to log errors and actions.
      * @param processCancellationChecker checks if the request to merge is cancelled.
      */
-    private void handleTwoElementsExistence(
+    @NotNull
+    NodeOperationType handleTwoElementsExistence(
             @NotNull XmlElement higherPriority,
             @NotNull XmlElement lowerPriority,
             @NotNull MergingReport.Builder mergingReport,
@@ -1323,6 +1433,7 @@ public class XmlElement extends OrphanXmlElement {
                         "Unhandled node operation type %s", higherPriority.getOperationType());
                 break;
         }
+        return operationType;
     }
 
     /**
@@ -1408,10 +1519,37 @@ public class XmlElement extends OrphanXmlElement {
      * @param elementToBeAdded xml element to be added to the current element.
      * @param mergingReport the merging report to log errors and actions.
      */
-    private void addElement(
+    @NotNull
+    XmlElement addElement(
             @NotNull XmlElement elementToBeAdded, @NotNull MergingReport.Builder mergingReport) {
+        return addElementBefore(elementToBeAdded, null, mergingReport);
+    }
 
-        List<Node> comments = getLeadingComments(elementToBeAdded.getXml());
+    /**
+     * Add an element and its leading comments before {@code refChild}, or as the last sub-element
+     * when {@code refChild} is {@code null}.
+     */
+    @NotNull
+    XmlElement addElementBefore(
+            @NotNull XmlElement elementToBeAdded,
+            @Nullable Node refChild,
+            @NotNull MergingReport.Builder mergingReport) {
+        return addElementBeforeWithCommentsFrom(
+                elementToBeAdded, elementToBeAdded, refChild, mergingReport);
+    }
+
+    /**
+     * Add an element before {@code refChild} (or as the last sub-element when {@code refChild} is
+     * {@code null}), adopting leading comments from {@code commentSource} when non-null.
+     */
+    @NotNull
+    XmlElement addElementBeforeWithCommentsFrom(
+            @NotNull XmlElement elementToBeAdded,
+            @Nullable XmlElement commentSource,
+            @Nullable Node refChild,
+            @NotNull MergingReport.Builder mergingReport) {
+        List<Node> comments =
+                commentSource == null ? null : getLeadingComments(commentSource.getXml());
 
         // only in the new file, just import it.
         Element importedElement =
@@ -1420,15 +1558,114 @@ public class XmlElement extends OrphanXmlElement {
         // documents (including disallowed library tools:* merge directives and removal markers)
         // and record matching actions before attaching the imported node.
         recordAndFilterAddedSubtree(elementToBeAdded, importedElement, mergingReport, true);
-        appendChild(importedElement, elementToBeAdded.mOriginFileType);
+        if (refChild == null) {
+            appendChild(importedElement, elementToBeAdded.mOriginFileType);
+        } else {
+            insertBefore(importedElement, refChild, elementToBeAdded.mOriginFileType);
+        }
 
         // also adopt the child's comments if any.
-        for (Node comment : comments) {
-            Node newComment = getXml().getOwnerDocument().adoptNode(comment);
-            insertBefore(newComment, importedElement);
+        if (comments != null) {
+            for (Node comment : comments) {
+                Node newComment = getXml().getOwnerDocument().adoptNode(comment);
+                insertBefore(newComment, importedElement);
+            }
         }
 
         mergingReport.getLogger().verbose("Adopted " + importedElement);
+        return findMergeableChild(importedElement).orElseThrow();
+    }
+
+    boolean isWildcardProcessesPermission() {
+        return Boolean.TRUE.equals(
+                getXml().getUserData(mDocument.getWildcardProcessesPermissionUserDataKey()));
+    }
+
+    void markWildcardProcessesPermission() {
+        getXml().setUserData(
+                        mDocument.getWildcardProcessesPermissionUserDataKey(),
+                        Boolean.TRUE,
+                        COPYING_USER_DATA_HANDLER);
+    }
+
+    boolean isPostValidationOnlyProcessesPermission() {
+        return Boolean.TRUE.equals(
+                getXml().getUserData(
+                                mDocument.getPostValidationOnlyProcessesPermissionUserDataKey()));
+    }
+
+    void markPostValidationOnlyProcessesPermission() {
+        getXml().setUserData(
+                        mDocument.getPostValidationOnlyProcessesPermissionUserDataKey(),
+                        Boolean.TRUE,
+                        COPYING_USER_DATA_HANDLER);
+    }
+
+    private static boolean isMultiKeyRemoveAllTargetType(@NotNull ManifestModel.NodeTypes type) {
+        return type == ManifestModel.NodeTypes.MEMORY_BUDGET
+                || type == ManifestModel.NodeTypes.PROCESS
+                || type == ManifestModel.NodeTypes.ALLOW_PERMISSION
+                || type == ManifestModel.NodeTypes.DENY_PERMISSION;
+    }
+
+    static final class RemoveAllMarker {
+        @NotNull final XmlElement element;
+        @Nullable final Selector selector;
+
+        RemoveAllMarker(@NotNull XmlElement element, @Nullable Selector selector) {
+            this.element = element;
+            this.selector = selector;
+        }
+    }
+
+    @NotNull
+    List<RemoveAllMarker> snapshotRemoveAllMarkers() {
+        List<RemoveAllMarker> markers = null;
+        for (XmlElement child : getMergeableElements()) {
+            if (isMultiKeyRemoveAllTargetType(child.getType())
+                    && child.mSelectorsAndMergeRuleMarkers.getNodeOperationType()
+                            == NodeOperationType.REMOVE_ALL) {
+                if (markers == null) {
+                    markers = new ArrayList<>();
+                }
+                markers.add(
+                        new RemoveAllMarker(
+                                child, child.mSelectorsAndMergeRuleMarkers.getSelector()));
+            }
+        }
+        return markers == null ? List.of() : markers;
+    }
+
+    @NotNull
+    static NodeOperationType getEffectiveOperationType(@NotNull XmlElement element) {
+        return element.getDocument()
+                .originalNodeOperation
+                .getOrDefault(element.getXml(), element.getOperationType());
+    }
+
+    /**
+     * Moves {@code child} and its leading comments within this element to immediately before {@code
+     * before}, or to the end if {@code before} is {@code null}.
+     */
+    void moveChildWithLeadingComments(@NotNull XmlElement child, @Nullable Node before) {
+        List<Node> comments = getLeadingComments(child.getXml());
+        if (before != null
+                && (before.equals(child.getXml())
+                        || (!comments.isEmpty() && before.equals(comments.get(0))))) {
+            return;
+        }
+        for (Node comment : comments) {
+            removeChild(comment);
+            insertBefore(comment, before);
+        }
+        removeChild(child);
+        insertBefore(child, before);
+    }
+
+    @NotNull
+    static Node firstLeadingCommentOrSelf(@NotNull Node node) {
+        List<Node> comments = getLeadingComments(node);
+        return comments.isEmpty() ? node : comments.get(0);
     }
 
     private void recordAndFilterAddedSubtree(

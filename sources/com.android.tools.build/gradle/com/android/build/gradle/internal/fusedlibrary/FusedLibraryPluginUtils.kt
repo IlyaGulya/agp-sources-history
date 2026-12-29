@@ -18,6 +18,7 @@ package com.android.build.gradle.internal.fusedlibrary
 
 import com.android.build.api.artifact.Artifact
 import com.android.build.api.artifact.impl.ArtifactsImpl
+import com.android.build.api.variant.ResourcesPackaging
 import com.android.build.gradle.internal.DependencyConfigurator
 import com.android.build.gradle.internal.SdkComponentsBuildService
 import com.android.build.gradle.internal.dependency.FilterShrinkerRulesTransform
@@ -84,7 +85,11 @@ internal fun createTasks(
   }
 }
 
-internal fun configureTransformsForFusedLibrary(project: Project, projectServices: ProjectServices): DependencyConfigurator {
+internal fun configureTransformsForFusedLibrary(
+  project: Project,
+  projectServices: ProjectServices,
+  resourcesPackaging: ResourcesPackaging? = null,
+): DependencyConfigurator {
   if (projectServices.projectOptions[BooleanOption.ENABLE_PROGUARD_RULES_EXTRACTION]) {
     project.dependencies.registerTransform(FilterShrinkerRulesTransform::class.java) {
       reg: TransformSpec<FilterShrinkerRulesTransform.Parameters> ->
@@ -96,8 +101,10 @@ internal fun configureTransformsForFusedLibrary(project: Project, projectService
       }
     }
   }
+  val aarOrJarTypeToConsume = getAarOrJarTypeToConsume(projectServices.projectOptions)
   return DependencyConfigurator(project, projectServices)
-    .configureGeneralTransforms(getAarOrJarTypeToConsume(projectServices.projectOptions))
+    .configureGeneralTransforms(aarOrJarTypeToConsume)
+    .configureJavaResCompressionTransforms(aarOrJarTypeToConsume, resourcesPackaging)
 }
 
 internal fun getDslServices(project: Project, projectServices: ProjectServices): DslServices {

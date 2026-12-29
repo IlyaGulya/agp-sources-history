@@ -41,9 +41,12 @@ internal fun nodeKeyOf(element: Element, type: NodeTypes): String? =
   type.nodeKeyResolver.getKey(element)
 
 /** Returns the id of [element], which has the given [type]. */
-internal fun nodeIdOf(element: Element, type: NodeTypes): NodeKey {
+internal fun nodeIdOf(element: Element, type: NodeTypes): NodeKey =
+  nodeIdOf(element, nodeKeyOf(element, type))
+
+/** Returns the id of [element] using a pre-resolved [key]. */
+internal fun nodeIdOf(element: Element, key: String?): NodeKey {
   val id = StringBuilder(XmlNode.unwrapName(element).toString())
-  val key = nodeKeyOf(element, type)
   if (!key.isNullOrEmpty()) {
     id.append('#').append(key)
   }

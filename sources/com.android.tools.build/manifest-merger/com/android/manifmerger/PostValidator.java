@@ -27,9 +27,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 import org.w3c.dom.Element;
-import org.w3c.dom.Node;
 
 import java.util.Collection;
 import java.util.List;
@@ -159,8 +157,8 @@ public class PostValidator {
             XmlElement activity = element.get();
 
             // move the activity-alias to after the activity
-            moveWithLeadingComments(
-                    applicationElement, activityAlias, activity.getXml().getNextSibling());
+            applicationElement.moveChildWithLeadingComments(
+                    activityAlias, activity.getXml().getNextSibling());
         }
     }
 
@@ -177,7 +175,7 @@ public class PostValidator {
         if (!element.isPresent()) {
             return;
         }
-        moveWithLeadingComments(xmlElement, element.get(), null);
+        xmlElement.moveChildWithLeadingComments(element.get(), null);
     }
 
     /**
@@ -193,27 +191,7 @@ public class PostValidator {
         if (!element.isPresent()) {
             return;
         }
-        moveWithLeadingComments(xmlElement, element.get(), xmlElement.getXml().getFirstChild());
-    }
-
-    /**
-     * Moves {@code child} and its leading comments within {@code parent} to immediately before
-     * {@code before}, or to the end of {@code parent} if {@code before} is {@code null}.
-     */
-    private static void moveWithLeadingComments(
-            @NotNull XmlElement parent, @NotNull XmlElement child, @Nullable Node before) {
-        List<Node> comments = XmlElement.getLeadingComments(child.getXml());
-        if (before != null
-                && (before.equals(child.getXml())
-                        || (!comments.isEmpty() && before.equals(comments.get(0))))) {
-            return;
-        }
-        for (Node comment : comments) {
-            parent.removeChild(comment);
-            parent.insertBefore(comment, before);
-        }
-        parent.removeChild(child);
-        parent.insertBefore(child, before);
+        xmlElement.moveChildWithLeadingComments(element.get(), xmlElement.getXml().getFirstChild());
     }
 
     /**
@@ -263,6 +241,9 @@ public class PostValidator {
         validateAndroidAttributes(xmlElement, mergingReport);
         for (XmlElement child : xmlElement.getMergeableElements()) {
             validate(child, actions, mergingReport, optionalFeatures);
+            if (child.isPostValidationOnlyProcessesPermission()) {
+                xmlElement.removeChild(child);
+            }
         }
     }
 

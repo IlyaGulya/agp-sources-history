@@ -361,8 +361,6 @@ abstract class D8BackportedMethodsGenerator : TransformAction<D8BackportedMethod
 
   interface Parameters : IsolatedR8TransformParameters {
 
-    @get:Input val d8Version: Property<String>
-
     @get:Input val minSdkVersion: Property<Int>
 
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) val desugarLibConfigFiles: ConfigurableFileCollection

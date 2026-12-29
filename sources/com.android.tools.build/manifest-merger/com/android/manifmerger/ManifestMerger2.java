@@ -31,14 +31,10 @@ import com.android.annotations.concurrency.Immutable;
 import com.android.ide.common.blame.SourceFile;
 import com.android.ide.common.blame.SourceFilePosition;
 import com.android.ide.common.blame.SourcePosition;
-import com.android.ide.common.xml.XmlFormatPreferences;
-import com.android.ide.common.xml.XmlFormatStyle;
-import com.android.ide.common.xml.XmlPrettyPrinter;
-import com.android.sdklib.AndroidVersion;
-import com.android.sdklib.SdkVersionInfo;
 import com.android.utils.FileUtils;
 import com.android.utils.ILogger;
 import com.android.utils.Pair;
+import com.android.utils.PositionXmlParser;
 import com.android.utils.XmlUtils;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -189,13 +185,123 @@ public class ManifestMerger2 {
 
         SelectorResolver selectors = new SelectorResolver();
 
+        LoadedManifestInfo loadedMainManifestInfo =
+                loadMainManifest(selectors, mergingReportBuilder);
+        if (loadedMainManifestInfo == null) {
+            return mergingReportBuilder.build();
+        }
+
+        Optional<XmlAttribute> mainPackageAttribute =
+                loadedMainManifestInfo.getXmlDocument().getPackage();
+        final String originalMainManifestPackageName =
+                mainPackageAttribute.map(XmlAttribute::getValue).orElse(null);
+
+        checkMainManifestPackage(loadedMainManifestInfo, originalMainManifestPackageName);
+
+        warnIfInstantApp(loadedMainManifestInfo);
+
+        mProcessCancellationChecker.check();
+
+        // load all the libraries xml files early to have a list of all possible node:selector
+        // values.
+        List<LoadedManifestInfo> loadedLibraryDocuments =
+                loadLibraries(selectors, mergingReportBuilder, originalMainManifestPackageName);
+
+        checkNamespaceUniqueness(
+                loadedMainManifestInfo, loadedLibraryDocuments, mergingReportBuilder);
+
+        PhaseResult overlays =
+                mergeOverlays(
+                        selectors,
+                        loadedMainManifestInfo,
+                        mainPackageAttribute,
+                        mergingReportBuilder);
+        if (overlays.stop) {
+            return mergingReportBuilder.build();
+        }
+
+        PhaseResult merged =
+                mergeMainAndLibraries(
+                        overlays.document,
+                        loadedMainManifestInfo,
+                        loadedLibraryDocuments,
+                        mergingReportBuilder);
+        if (merged.stop) {
+            return mergingReportBuilder.build();
+        }
+
+        PhaseResult processed =
+                postProcessMergedDocument(
+                        merged.document, originalMainManifestPackageName, mergingReportBuilder);
+        if (processed.stop) {
+            return mergingReportBuilder.build();
+        }
+
+        XmlDocument finalMergedDocument = processed.document;
+
+        if (checkApplicationPackageName(
+                finalMergedDocument, loadedMainManifestInfo, mergingReportBuilder)) {
+            return mergingReportBuilder.build();
+        }
+
+        validateAndCleanUp(finalMergedDocument, mergingReportBuilder);
+
+        // extract fully qualified class names before handling other optional features.
+        if (mOptionalFeatures.contains(Invoker.Feature.EXTRACT_FQCNS)) {
+            extractFqcns(
+                    resolveFqcnNamespace(originalMainManifestPackageName),
+                    finalMergedDocument.getRootNode());
+        }
+
+        mProcessCancellationChecker.check();
+
+        // handle optional features which don't need access to XmlDocument layer.
+        processOptionalFeatures(finalMergedDocument, mergingReportBuilder);
+
+        // android:exported should have an explicit value for S and above with <intent-filter>,
+        // output an error message to the user if android:exported is not explicitly specified
+        checkExportedDeclaration(finalMergedDocument, mergingReportBuilder);
+
+        if (shouldStopAfterErrors(mergingReportBuilder)) {
+            return mergingReportBuilder.build();
+        }
+
+        setMergedOutputs(finalMergedDocument, mergingReportBuilder);
+
+        MergingReport mergingReport = mergingReportBuilder.build();
+
+        if (mReportFile.isPresent()) {
+            writeReport(mergingReport);
+        }
+
+        return mergingReport;
+    }
+
+    /**
+     * Returns true if errors have been reported and {@link
+     * Invoker.Feature#KEEP_GOING_AFTER_ERRORS} is not set.
+     */
+    private boolean shouldStopAfterErrors(@NotNull MergingReport.Builder mergingReportBuilder) {
+        return mergingReportBuilder.hasErrors()
+                && !mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS);
+    }
+
+    /**
+     * Loads the main manifest and runs its top-level checks. Returns null if merging should stop.
+     */
+    @Nullable
+    private LoadedManifestInfo loadMainManifest(
+            @NotNull SelectorResolver selectors,
+            @NotNull MergingReport.Builder mergingReportBuilder)
+            throws MergeFailureException {
         // load the main manifest file to do some checking along the way.
         LoadedManifestInfo loadedMainManifestInfo =
                 load(
                         new ManifestInfo(mManifestFile.getName(), mManifestFile, mDocumentType),
                         selectors,
                         mergingReportBuilder,
-                        mNamespace);
+                        mNamespace,
+                        null /* mainManifestInfo */);
 
         mProcessCancellationChecker.check();
 
@@ -209,7 +315,7 @@ public class ManifestMerger2 {
                                 mOptionalFeatures.contains(
                                         Invoker.Feature.USES_SDK_IN_MANIFEST_LENIENT_HANDLING))
                 && !mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)) {
-            return mergingReportBuilder.build();
+            return null;
         }
 
         if (!mFeatureName.isEmpty()) {
@@ -226,100 +332,19 @@ public class ManifestMerger2 {
                     removeDynamicFeatureManifestSplitAttributeIfSpecified(
                             loadedMainManifestInfo, mergingReportBuilder);
         }
+        return loadedMainManifestInfo;
+    }
 
-        Optional<XmlAttribute> mainPackageAttribute =
-                loadedMainManifestInfo.getXmlDocument().getPackage();
-        final String originalMainManifestPackageName =
-                mainPackageAttribute.map(XmlAttribute::getValue).orElse(null);
-
-        if (mOptionalFeatures.contains(Invoker.Feature.CHECK_IF_PACKAGE_IN_MAIN_MANIFEST)
-                && originalMainManifestPackageName != null) {
-            if (originalMainManifestPackageName.equals(mNamespace)) {
-                if (!mOptionalFeatures.contains(
-                        Invoker.Feature.SUPPRESS_MANIFEST_PACKAGE_WARNING)) {
-                    String message =
-                            String.format(
-                                    "package=\"%1$s\" found in source AndroidManifest.xml: %2$s.\n"
-                                        + "Setting the namespace via the package attribute in the"
-                                        + " source AndroidManifest.xml is no longer supported, and"
-                                        + " the value is ignored.\n"
-                                        + "Recommendation: remove package=\"%1$s\" from the source"
-                                        + " AndroidManifest.xml: %2$s.",
-                                    originalMainManifestPackageName,
-                                    loadedMainManifestInfo.getLocation().getAbsolutePath());
-                    mLogger.warning(message);
-                }
-            } else {
-                String message =
-                        String.format(
-                                "Incorrect package=\"%1$s\" found in source AndroidManifest.xml: "
-                                        + "%2$s.\n"
-                                        + "Setting the namespace via the package attribute in the "
-                                        + "source AndroidManifest.xml is no longer supported.\n"
-                                        + "Recommendation: remove package=\"%1$s\" from the source "
-                                        + "AndroidManifest.xml: %2$s.",
-                                originalMainManifestPackageName,
-                                loadedMainManifestInfo.getLocation().getAbsolutePath());
-                mLogger.error(null, message);
-                throw new RuntimeException(message);
-            }
-        }
-
-        Optional<XmlElement> module =
-                loadedMainManifestInfo.getXmlDocument().getRootNode().getFirstNodeByType(MODULE);
-        final String instantFlag =
-                module.flatMap(
-                                element ->
-                                        element.getAttribute(
-                                                XmlNode.fromNSName(
-                                                        "http://schemas.android.com/apk/distribution",
-                                                        "dist",
-                                                        "instant")))
-                        .map(XmlAttribute::getValue)
-                        .orElse(null);
-
-        if (mOptionalFeatures.contains(Invoker.Feature.CHECK_INSTANT_FLAG)
-                && "true".equals(instantFlag)) {
-            String message =
-                    String.format(
-                            "Module with AndroidManifest.xml (%1$s) is declared as Instant App. \n"
-                                + "Instant Apps support will be removed by Google Play in December"
-                                + " 2025. \n"
-                                + "Publishing and all Google Play Instant APIs will no longer work."
-                                + " Tooling support will be removed in Android Studio Otter Feature"
-                                + " Drop.\n",
-                            loadedMainManifestInfo.getLocation().getAbsolutePath());
-            mLogger.warning(message);
-        }
-
-        mProcessCancellationChecker.check();
-
-        // load all the libraries xml files early to have a list of all possible node:selector
-        // values.
-        List<LoadedManifestInfo> loadedLibraryDocuments =
-                loadLibraries(selectors, mergingReportBuilder, originalMainManifestPackageName);
-
-        // make sure each module/library has a unique namespace
-        boolean enforceUniquePackageName =
-                mOptionalFeatures.contains(Invoker.Feature.ENFORCE_UNIQUE_PACKAGE_NAME);
-        boolean disablePackageUniquenessCheck =
-                mOptionalFeatures.contains(Invoker.Feature.DISABLE_PACKAGE_NAME_UNIQUENESS_CHECK);
-        if (enforceUniquePackageName && disablePackageUniquenessCheck) {
-            mLogger.warning(
-                    "Both flags ENFORCE_UNIQUE_PACKAGE_NAME and"
-                            + " DISABLE_PACKAGE_NAME_UNIQUENESS_CHECK are found to be true."
-                            + " Flag ENFORCE_UNIQUE_PACKAGE_NAME will be ignored because package"
-                            + " name uniqueness check is disabled.");
-        }
-        if (!disablePackageUniquenessCheck) {
-            checkUniqueNamespaces(
-                    loadedMainManifestInfo,
-                    loadedLibraryDocuments,
-                    mAllowedNonUniqueNamespaces,
-                    mergingReportBuilder,
-                    enforceUniquePackageName);
-        }
-
+    /**
+     * Merges the flavor and build type overlays, in priority order, ahead of the main manifest.
+     */
+    @NotNull
+    private PhaseResult mergeOverlays(
+            @NotNull SelectorResolver selectors,
+            @NotNull LoadedManifestInfo loadedMainManifestInfo,
+            @NotNull Optional<XmlAttribute> mainPackageAttribute,
+            @NotNull MergingReport.Builder mergingReportBuilder)
+            throws MergeFailureException {
         // invariant : xmlDocumentOptional holds the higher priority document and we try to
         // merge in lower priority documents.
         @Nullable XmlDocument xmlDocumentOptional = null;
@@ -333,7 +358,8 @@ public class ManifestMerger2 {
                                 new ManifestInfo(null, inputFile, XmlDocument.Type.OVERLAY),
                                 selectors,
                                 mergingReportBuilder,
-                                mNamespace);
+                                mNamespace,
+                                loadedMainManifestInfo);
             } catch (MergeFailureException e) {
                 if (mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)
                         && isXmlLoadException(e.getCause())) {
@@ -393,7 +419,7 @@ public class ManifestMerger2 {
                         MergingReport.Record.Severity.ERROR,
                         message);
                 if (!mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)) {
-                    return mergingReportBuilder.build();
+                    return PhaseResult.STOP;
                 }
             }
 
@@ -402,6 +428,7 @@ public class ManifestMerger2 {
                         .getXmlDocument()
                         .getRootNode()
                         .setAttribute("package", mainPackageAttribute.get().getValue());
+                overlayDocument.getXmlDocument().resetRootNode();
             }
             Optional<XmlDocument> newMergedDocument =
                     merge(xmlDocumentOptional, overlayDocument, mergingReportBuilder);
@@ -410,10 +437,22 @@ public class ManifestMerger2 {
 
             if (!newMergedDocument.isPresent()
                     && !mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)) {
-                return mergingReportBuilder.build();
+                return PhaseResult.STOP;
             }
         }
+        return PhaseResult.continueWith(xmlDocumentOptional);
+    }
 
+    /**
+     * Merges the main manifest into the merged overlays, injects system properties, and then
+     * merges each library manifest.
+     */
+    @NotNull
+    private PhaseResult mergeMainAndLibraries(
+            @Nullable XmlDocument xmlDocumentOptional,
+            @NotNull LoadedManifestInfo loadedMainManifestInfo,
+            @NotNull List<LoadedManifestInfo> loadedLibraryDocuments,
+            @NotNull MergingReport.Builder mergingReportBuilder) {
         mProcessCancellationChecker.check();
 
         mLogger.verbose("Merging main manifest %s\n", mManifestFile.getPath());
@@ -422,9 +461,21 @@ public class ManifestMerger2 {
 
         if (!newMergedDocument.isPresent()
                 && !mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)) {
-            return mergingReportBuilder.build();
+            return PhaseResult.STOP;
         }
         xmlDocumentOptional = newMergedDocument.get();
+
+        // Capture main's declared package before system property injection so MergeType.LIBRARY
+        // with overlays still restores it even if KEEP_GOING_AFTER_ERRORS skipped all overlays
+        // and xmlDocumentOptional aliases loadedMainManifestInfo.
+        String mainManifestPackageBeforeInjection =
+                mMergeType == MergeType.LIBRARY && !mFlavorsAndBuildTypeFiles.isEmpty()
+                        ? loadedMainManifestInfo
+                                .getXmlDocument()
+                                .getRootNode()
+                                .getXml()
+                                .getAttribute("package")
+                        : null;
 
         // perform system property injection
         performSystemPropertiesInjection(mergingReportBuilder, xmlDocumentOptional);
@@ -432,8 +483,14 @@ public class ManifestMerger2 {
         // force main manifest package into resulting merged file when creating a library manifest.
         if (mMergeType == MergeType.LIBRARY) {
             // extract the package name...
-            String mainManifestPackageName = loadedMainManifestInfo.getXmlDocument().getRootNode()
-                    .getXml().getAttribute("package");
+            String mainManifestPackageName =
+                    mainManifestPackageBeforeInjection != null
+                            ? mainManifestPackageBeforeInjection
+                            : loadedMainManifestInfo
+                                    .getXmlDocument()
+                                    .getRootNode()
+                                    .getXml()
+                                    .getAttribute("package");
             // save it in the selector instance.
             if (!Strings.isNullOrEmpty(mainManifestPackageName)) {
                 xmlDocumentOptional
@@ -449,37 +506,39 @@ public class ManifestMerger2 {
             newMergedDocument = merge(xmlDocumentOptional, libraryDocument, mergingReportBuilder);
             if (!newMergedDocument.isPresent()
                     && !mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)) {
-                return mergingReportBuilder.build();
+                return PhaseResult.STOP;
             }
             xmlDocumentOptional = newMergedDocument.get();
 
             mProcessCancellationChecker.check();
         }
+        return PhaseResult.continueWith(xmlDocumentOptional);
+    }
 
+    /**
+     * Expands navigation graphs, trims elements, performs the final placeholder substitution, and
+     * strips the target SDK from library manifests.
+     */
+    @NotNull
+    private PhaseResult postProcessMergedDocument(
+            @NotNull XmlDocument xmlDocumentOptional,
+            @Nullable String originalMainManifestPackageName,
+            @NotNull MergingReport.Builder mergingReportBuilder)
+            throws MergeFailureException {
         // done with proper merging phase, now we need to expand <nav-graph> elements, trim unwanted
         // elements, perform placeholder substitution and system properties injection.
 
         if (mMergeType == MergeType.APPLICATION) {
-            Set<String> erroredNavigationIds = new HashSet<>();
-            Map<String, NavigationXmlDocument> loadedNavigationMap =
-                    createNavigationMap(mergingReportBuilder, erroredNavigationIds);
-            xmlDocumentOptional =
-                    NavGraphExpander.INSTANCE.expandNavGraphs(
-                            xmlDocumentOptional,
-                            loadedNavigationMap,
-                            mergingReportBuilder,
-                            erroredNavigationIds);
+            xmlDocumentOptional = expandNavigationGraphs(xmlDocumentOptional, mergingReportBuilder);
         }
 
-        if (mergingReportBuilder.hasErrors()
-                && !mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)) {
-            return mergingReportBuilder.build();
+        if (shouldStopAfterErrors(mergingReportBuilder)) {
+            return PhaseResult.STOP;
         }
 
         ElementsTrimmer.trim(xmlDocumentOptional, mergingReportBuilder);
-        if (mergingReportBuilder.hasErrors()
-                && !mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)) {
-            return mergingReportBuilder.build();
+        if (shouldStopAfterErrors(mergingReportBuilder)) {
+            return PhaseResult.STOP;
         }
 
         if (!mOptionalFeatures.contains(Invoker.Feature.NO_PLACEHOLDER_REPLACEMENT)) {
@@ -496,9 +555,8 @@ public class ManifestMerger2 {
                     originalMainManifestPackageName,
                     mergingReportBuilder,
                     severity);
-            if (mergingReportBuilder.hasErrors()
-                    && !mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)) {
-                return mergingReportBuilder.build();
+            if (shouldStopAfterErrors(mergingReportBuilder)) {
+                return PhaseResult.STOP;
             }
         }
 
@@ -509,9 +567,17 @@ public class ManifestMerger2 {
                 && mMergeType != MergeType.APPLICATION) {
             stripTargetSdk(xmlDocumentOptional);
         }
+        return PhaseResult.continueWith(xmlDocumentOptional);
+    }
 
-        XmlDocument finalMergedDocument = xmlDocumentOptional;
-
+    /**
+     * Reports an error if an application package name has no dot. Returns true if merging should
+     * stop.
+     */
+    private boolean checkApplicationPackageName(
+            @NotNull XmlDocument finalMergedDocument,
+            @NotNull LoadedManifestInfo loadedMainManifestInfo,
+            @NotNull MergingReport.Builder mergingReportBuilder) {
         Optional<XmlAttribute> packageAttr = finalMergedDocument.getPackage();
         // We allow single word package name for library and fused libraries, the platform does
         // not allow for single word application package names.
@@ -531,11 +597,20 @@ public class ManifestMerger2 {
                                         + "least one '.' (dot) character",
                                 packageName, packageNameAttribute.printPosition()));
                 if (!mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)) {
-                    return mergingReportBuilder.build();
+                    return true;
                 }
             }
         }
+        return false;
+    }
 
+    /**
+     * Restores tools namespace and node operations, runs post-merge validation, and removes the
+     * android namespace prefix from element names.
+     */
+    private void validateAndCleanUp(
+            @NotNull XmlDocument finalMergedDocument,
+            @NotNull MergingReport.Builder mergingReportBuilder) {
         // This will be removed again later when using Invoker.Feature.REMOVE_TOOLS_DECLARATIONS
         // As long as it is not used by tools:requiredByPrivacySandboxSdk.
         PostValidator.enforceToolsNamespaceDeclaration(finalMergedDocument);
@@ -549,8 +624,7 @@ public class ManifestMerger2 {
                 });
 
         PostValidator.validate(finalMergedDocument, mergingReportBuilder, mOptionalFeatures);
-        if (mergingReportBuilder.hasErrors()
-                && !mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)) {
+        if (shouldStopAfterErrors(mergingReportBuilder)) {
             mergingReportBuilder.addMessage(
                     finalMergedDocument.getRootNode(),
                     MergingReport.Record.Severity.WARNING,
@@ -558,38 +632,145 @@ public class ManifestMerger2 {
         }
 
         finalMergedDocument.clearNodeNamespaces();
+    }
 
-        // extract fully qualified class names before handling other optional features.
-        if (mOptionalFeatures.contains(Invoker.Feature.EXTRACT_FQCNS)) {
-            @NotNull final String namespace;
-            if (mNamespace != null) {
-                namespace = mNamespace;
-            } else if (originalMainManifestPackageName != null) {
-                namespace = originalMainManifestPackageName;
+    /**
+     * Warns, or fails, when the main manifest declares a {@code package} attribute while {@link
+     * Invoker.Feature#CHECK_IF_PACKAGE_IN_MAIN_MANIFEST} is set.
+     */
+    private void checkMainManifestPackage(
+            @NotNull LoadedManifestInfo loadedMainManifestInfo,
+            @Nullable String originalMainManifestPackageName) {
+        if (mOptionalFeatures.contains(Invoker.Feature.CHECK_IF_PACKAGE_IN_MAIN_MANIFEST)
+                && originalMainManifestPackageName != null) {
+            if (originalMainManifestPackageName.equals(mNamespace)) {
+                if (!mOptionalFeatures.contains(
+                        Invoker.Feature.SUPPRESS_MANIFEST_PACKAGE_WARNING)) {
+                    String message =
+                            String.format(
+                                    "package=\"%1$s\" found in source AndroidManifest.xml: %2$s.\n"
+                                        + "Setting the namespace via the package attribute in the"
+                                        + " source AndroidManifest.xml is no longer supported, and"
+                                        + " the value is ignored.\n"
+                                        + "Recommendation: remove package=\"%1$s\" from the source"
+                                        + " AndroidManifest.xml: %2$s.",
+                                    originalMainManifestPackageName,
+                                    loadedMainManifestInfo.getLocation().getAbsolutePath());
+                    mLogger.warning(message);
+                }
             } else {
-                namespace = "";
+                String message =
+                        String.format(
+                                "Incorrect package=\"%1$s\" found in source AndroidManifest.xml: "
+                                        + "%2$s.\n"
+                                        + "Setting the namespace via the package attribute in the "
+                                        + "source AndroidManifest.xml is no longer supported.\n"
+                                        + "Recommendation: remove package=\"%1$s\" from the source "
+                                        + "AndroidManifest.xml: %2$s.",
+                                originalMainManifestPackageName,
+                                loadedMainManifestInfo.getLocation().getAbsolutePath());
+                mLogger.error(null, message);
+                throw new RuntimeException(message);
             }
-            extractFqcns(namespace, finalMergedDocument.getRootNode());
         }
+    }
 
-        mProcessCancellationChecker.check();
+    /**
+     * Logs a deprecation warning when {@link Invoker.Feature#CHECK_INSTANT_FLAG} is set and the
+     * main manifest declares an instant app module.
+     */
+    private void warnIfInstantApp(@NotNull LoadedManifestInfo loadedMainManifestInfo) {
+        Optional<XmlElement> module =
+                loadedMainManifestInfo.getXmlDocument().getRootNode().getFirstNodeByType(MODULE);
+        final String instantFlag =
+                module.flatMap(
+                                element ->
+                                        element.getAttribute(
+                                                XmlNode.fromNSName(
+                                                        "http://schemas.android.com/apk/distribution",
+                                                        "dist",
+                                                        "instant")))
+                        .map(XmlAttribute::getValue)
+                        .orElse(null);
 
-        // handle optional features which don't need access to XmlDocument layer.
-        processOptionalFeatures(finalMergedDocument, mergingReportBuilder);
-
-        // android:exported should have an explicit value for S and above with <intent-filter>,
-        // output an error message to the user if android:exported is not explicitly specified
-        checkExportedDeclaration(finalMergedDocument, mergingReportBuilder);
-
-        if (mergingReportBuilder.hasErrors()
-                && !mOptionalFeatures.contains(Invoker.Feature.KEEP_GOING_AFTER_ERRORS)) {
-            return mergingReportBuilder.build();
+        if (mOptionalFeatures.contains(Invoker.Feature.CHECK_INSTANT_FLAG)
+                && "true".equals(instantFlag)) {
+            String message =
+                    String.format(
+                            "Module with AndroidManifest.xml (%1$s) is declared as Instant App. \n"
+                                + "Instant Apps support will be removed by Google Play in December"
+                                + " 2025. \n"
+                                + "Publishing and all Google Play Instant APIs will no longer work."
+                                + " Tooling support will be removed in Android Studio Otter Feature"
+                                + " Drop.\n",
+                            loadedMainManifestInfo.getLocation().getAbsolutePath());
+            mLogger.warning(message);
         }
+    }
 
+    /** Checks that each module and library has a unique namespace, unless the check is disabled. */
+    private void checkNamespaceUniqueness(
+            @NotNull LoadedManifestInfo loadedMainManifestInfo,
+            @NotNull List<LoadedManifestInfo> loadedLibraryDocuments,
+            @NotNull MergingReport.Builder mergingReportBuilder) {
+        // make sure each module/library has a unique namespace
+        boolean enforceUniquePackageName =
+                mOptionalFeatures.contains(Invoker.Feature.ENFORCE_UNIQUE_PACKAGE_NAME);
+        boolean disablePackageUniquenessCheck =
+                mOptionalFeatures.contains(Invoker.Feature.DISABLE_PACKAGE_NAME_UNIQUENESS_CHECK);
+        if (enforceUniquePackageName && disablePackageUniquenessCheck) {
+            mLogger.warning(
+                    "Both flags ENFORCE_UNIQUE_PACKAGE_NAME and"
+                            + " DISABLE_PACKAGE_NAME_UNIQUENESS_CHECK are found to be true."
+                            + " Flag ENFORCE_UNIQUE_PACKAGE_NAME will be ignored because package"
+                            + " name uniqueness check is disabled.");
+        }
+        if (!disablePackageUniquenessCheck) {
+            checkUniqueNamespaces(
+                    loadedMainManifestInfo,
+                    loadedLibraryDocuments,
+                    mAllowedNonUniqueNamespaces,
+                    mergingReportBuilder,
+                    enforceUniquePackageName);
+        }
+    }
+
+    /** Replaces {@code <nav-graph>} elements with the intent filters they declare. */
+    @NotNull
+    private XmlDocument expandNavigationGraphs(
+            @NotNull XmlDocument xmlDocument, @NotNull MergingReport.Builder mergingReportBuilder)
+            throws MergeFailureException {
+        Set<String> erroredNavigationIds = new HashSet<>();
+        Map<String, NavigationXmlDocument> loadedNavigationMap =
+                createNavigationMap(mergingReportBuilder, erroredNavigationIds);
+        return NavGraphExpander.INSTANCE.expandNavGraphs(
+                xmlDocument, loadedNavigationMap, mergingReportBuilder, erroredNavigationIds);
+    }
+
+    /**
+     * Returns the namespace used to extract fully qualified class names: the configured namespace,
+     * then the main manifest's package, then the empty string.
+     */
+    @NotNull
+    private String resolveFqcnNamespace(@Nullable String originalMainManifestPackageName) {
+        @NotNull final String namespace;
+        if (mNamespace != null) {
+            namespace = mNamespace;
+        } else if (originalMainManifestPackageName != null) {
+            namespace = originalMainManifestPackageName;
+        } else {
+            namespace = "";
+        }
+        return namespace;
+    }
+
+    /** Records the merged manifest text, the blame file, and the merged document in the report. */
+    private void setMergedOutputs(
+            @NotNull XmlDocument finalMergedDocument,
+            @NotNull MergingReport.Builder mergingReportBuilder) {
         if (!mOptionalFeatures.contains(Invoker.Feature.SKIP_XML_STRING)) {
             mergingReportBuilder.setMergedDocument(
-                    MergingReport.MergedManifestKind.MERGED,
-                    prettyPrint(finalMergedDocument.getXml()));
+                    MergingReport.MergedManifestKind.MERGED, finalMergedDocument.prettyPrint());
         }
 
         mProcessCancellationChecker.check();
@@ -606,14 +787,6 @@ public class ManifestMerger2 {
         }
 
         mergingReportBuilder.setMergedXmlDocument(finalMergedDocument);
-
-        MergingReport mergingReport = mergingReportBuilder.build();
-
-        if (mReportFile.isPresent()) {
-            writeReport(mergingReport);
-        }
-
-        return mergingReport;
     }
 
     private Map<String, NavigationXmlDocument> createNavigationMap(
@@ -775,7 +948,8 @@ public class ManifestMerger2 {
         boolean isUpdated = clonedDocument.getSecond();
         mergingReport.setAaptSafeManifestUnchanged(!isUpdated);
         if (isUpdated) {
-            mergingReport.setMergedDocument(AAPT_SAFE, prettyPrint(clonedDocument.getFirst()));
+            mergingReport.setMergedDocument(
+                    AAPT_SAFE, XmlDocument.prettyPrint(clonedDocument.getFirst()));
         }
     }
 
@@ -1041,17 +1215,6 @@ public class ManifestMerger2 {
         return childListBuilder.build();
     }
 
-    /** Returns a pretty string representation of the document. */
-    @NotNull
-    private static String prettyPrint(Document document) {
-        return XmlPrettyPrinter.prettyPrint(
-                document,
-                XmlFormatPreferences.defaults(),
-                XmlFormatStyle.get(document.getDocumentElement()),
-                null, /* endOfLineSeparator */
-                false /* endWithNewLine */);
-    }
-
     /**
      * Returns the {@link FileStreamProvider} used by this manifest merger. Use this to read files
      * if you need to access the content of a {@link XmlDocument}.
@@ -1125,6 +1288,27 @@ public class ManifestMerger2 {
     }
 
     /**
+     * In {@link MergeType#LIBRARY} merges with overlays, {@link #merge()} overwrites the merged DOM
+     * {@code package} attribute back to {@code main}'s declared package after {@link
+     * #performSystemPropertiesInjection}. Masking {@link ManifestSystemProperty.Document#PACKAGE}
+     * on the {@link XmlDocument} resolver before actions are recorded keeps in-memory keys and
+     * {@link Actions#getResultingSourceMapping} aligned with reloading the merged manifest from
+     * disk. Without overlays, {@code performSystemPropertiesInjection()} mutates {@code main}'s DOM
+     * first, so the override remains on disk and must not be masked.
+     */
+    private boolean shouldMaskDocumentPackageOverride(@Nullable String mainDomPackage) {
+        return mMergeType == MergeType.LIBRARY
+                && !mFlavorsAndBuildTypeFiles.isEmpty()
+                && !Strings.isNullOrEmpty(mainDomPackage);
+    }
+
+    private static KeyBasedValueResolver<ManifestSystemProperty> withoutPackageOverride(
+            @NotNull KeyBasedValueResolver<ManifestSystemProperty> delegate) {
+        return key ->
+                key == ManifestSystemProperty.Document.PACKAGE ? null : delegate.getValue(key);
+    }
+
+    /**
      * Load an xml file and perform placeholder substitution
      *
      * @param manifestInfo the android manifest information like if it is a library, an overlay or a
@@ -1133,6 +1317,8 @@ public class ManifestMerger2 {
      * @param mergingReportBuilder the merging report to store events and errors.
      * @param namespace the namespace to use to create or shorten fully qualified class names in the
      *     manifest; if null, we use the manifest's original package attribute, if present.
+     * @param mainManifestInfo already-loaded main manifest when loading an overlay, or {@code null}
+     *     when loading the main manifest itself.
      * @return a loaded manifest info.
      * @throws MergeFailureException if the merging cannot be completed successfully.
      */
@@ -1141,19 +1327,34 @@ public class ManifestMerger2 {
             @NotNull ManifestInfo manifestInfo,
             @NotNull KeyResolver<String> selectors,
             @NotNull MergingReport.Builder mergingReportBuilder,
-            @Nullable String namespace)
+            @Nullable String namespace,
+            @Nullable LoadedManifestInfo mainManifestInfo)
             throws MergeFailureException {
 
         File xmlFile = manifestInfo.mLocation;
         XmlDocument xmlDocument;
         try (InputStream inputStream = mFileStreamProvider.getInputStream(xmlFile)) {
+            Document domDocument = PositionXmlParser.parse(inputStream);
+            Element rootElement = domDocument.getDocumentElement();
+            String mainDomPackage =
+                    mainManifestInfo == null
+                            ? (rootElement != null ? rootElement.getAttribute("package") : null)
+                            : mainManifestInfo
+                                    .getXmlDocument()
+                                    .getRootNode()
+                                    .getXml()
+                                    .getAttribute("package");
+            KeyBasedValueResolver<ManifestSystemProperty> documentPropertyResolver =
+                    shouldMaskDocumentPackageOverride(mainDomPackage)
+                            ? withoutPackageOverride(mSystemPropertyResolver)
+                            : mSystemPropertyResolver;
             xmlDocument =
                     XmlLoader.load(
+                            domDocument,
                             selectors,
-                            mSystemPropertyResolver,
+                            documentPropertyResolver,
                             manifestInfo.mName,
                             xmlFile,
-                            inputStream,
                             manifestInfo.getType(),
                             namespace,
                             mModel,
@@ -1173,11 +1374,17 @@ public class ManifestMerger2 {
                 !mMergeType.isFullPlaceholderSubstitutionRequired()
                         ? MergingReport.Record.Severity.INFO
                         : MergingReport.Record.Severity.ERROR;
-        performPlaceHolderSubstitution(
-                xmlDocument,
-                xmlDocument.getPackage().map(XmlAttribute::getValue).orElse(null),
-                builder,
-                severity);
+        String fallbackPackageName =
+                mainManifestInfo == null
+                        ? null
+                        : mainManifestInfo
+                                .getXmlDocument()
+                                .getPackage()
+                                .map(XmlAttribute::getValue)
+                                .orElse(null);
+        String placeholderPackageName =
+                xmlDocument.getPackage().map(XmlAttribute::getValue).orElse(fallbackPackageName);
+        performPlaceHolderSubstitution(xmlDocument, placeholderPackageName, builder, severity);
 
         builder.getActionRecorder().recordAddedNodeAction(xmlDocument.getRootNode(), false);
 
@@ -1568,9 +1775,45 @@ public class ManifestMerger2 {
         for (ManifestSystemProperty manifestSystemProperty : ManifestSystemProperty.getValues()) {
             String propertyOverride = mSystemPropertyResolver.getValue(manifestSystemProperty);
             if (propertyOverride != null) {
+                validateSdkVersionOverride(
+                        mergingReport, xmlDocument, manifestSystemProperty, propertyOverride);
                 manifestSystemProperty.addTo(
                         mergingReport.getActionRecorder(), xmlDocument, propertyOverride);
             }
+        }
+    }
+
+    /**
+     * Reports an error if an injected min, target or max sdk version cannot be parsed. Unlike values
+     * declared in the manifest, injected values are not otherwise validated, so without this an
+     * invalid value would silently disable sdk-dependent checks such as {@link
+     * #checkExportedDeclaration}.
+     *
+     * <p>Injected values do not go through placeholder substitution, so a placeholder is rejected
+     * too rather than being treated as an unknown future platform.
+     *
+     * <p>The error is reported against the main manifest file without a position, since the value
+     * comes from the build rather than from the manifest contents.
+     */
+    private static void validateSdkVersionOverride(
+            @NotNull MergingReport.Builder mergingReport,
+            @NotNull XmlDocument xmlDocument,
+            @NotNull ManifestSystemProperty manifestSystemProperty,
+            @NotNull String propertyOverride) {
+        if (!(manifestSystemProperty instanceof ManifestSystemProperty.UsesSdk)) {
+            return;
+        }
+        if (PlaceholderHandler.isPlaceHolder(propertyOverride)
+                || XmlDocument.getApiLevelFromAttribute(propertyOverride)
+                        == XmlDocument.INVALID_SDK_VERSION) {
+            mergingReport.addMessage(
+                    xmlDocument.getSourceFile(),
+                    MergingReport.Record.Severity.ERROR,
+                    String.format(
+                            "Invalid value for %1$s provided by the build (DSL or variant API),"
+                                    + " value:%2$s",
+                            ManifestSystemPropertyKt.toCamelCase(manifestSystemProperty),
+                            propertyOverride));
         }
     }
 
@@ -1625,12 +1868,13 @@ public class ManifestMerger2 {
     private void checkExportedDeclaration(
             XmlDocument finalMergedDocument, MergingReport.Builder mergingReportBuilder) {
         String targetSdkVersion = finalMergedDocument.getTargetSdkVersion(mergingReportBuilder);
-        int targetSdkApi =
-                Character.isDigit(targetSdkVersion.charAt(0))
-                        ? AndroidVersion.fromString(targetSdkVersion)
-                                .getAndroidApiLevel()
-                                .getMajorVersion()
-                        : SdkVersionInfo.getApiByPreviewName(targetSdkVersion, true);
+        int targetSdkApi = XmlDocument.getApiLevelFromAttribute(targetSdkVersion);
+        if (targetSdkApi == XmlDocument.INVALID_SDK_VERSION) {
+            // An invalid targetSdkVersion has already been reported as an error, either when the
+            // manifest attribute was read or when the build override was injected. The exported
+            // requirement depends on the target API level, so it cannot be evaluated here.
+            return;
+        }
         if (targetSdkApi > 30) {
             Optional<XmlElement> element =
                     finalMergedDocument
@@ -2378,6 +2622,27 @@ public class ManifestMerger2 {
 
         XmlDocument.Type getType() {
             return mType;
+        }
+    }
+
+    /**
+     * Result of a merge phase: either a request to stop merging and return the report, or the
+     * merged document to continue with. The document can be null, for example when there are no
+     * overlays.
+     */
+    private static final class PhaseResult {
+        static final PhaseResult STOP = new PhaseResult(true, null);
+
+        final boolean stop;
+        @Nullable final XmlDocument document;
+
+        private PhaseResult(boolean stop, @Nullable XmlDocument document) {
+            this.stop = stop;
+            this.document = document;
+        }
+
+        static PhaseResult continueWith(@Nullable XmlDocument document) {
+            return new PhaseResult(false, document);
         }
     }
 

@@ -34,7 +34,6 @@ import com.android.build.gradle.internal.tasks.BundleLibraryClassesDir
 import com.android.build.gradle.internal.tasks.BundleLibraryClassesJar
 import com.android.build.gradle.internal.tasks.LibraryAarJarsTask
 import com.android.build.gradle.internal.tasks.MergeCompressedJavaResTask
-import com.android.build.gradle.internal.tasks.MergeJavaResourceTask
 import com.android.build.gradle.internal.tasks.ProcessNavigationXmlTask
 import com.android.build.gradle.internal.tasks.factory.GlobalTaskCreationConfig
 import com.android.build.gradle.internal.tasks.factory.TaskManagerConfig
@@ -71,16 +70,10 @@ class TestFixturesTaskManager(project: Project, globalConfig: GlobalTaskCreation
     // java resources tasks
     createProcessJavaResTask(testFixturesComponent, testFixturesComponent.mainVariant.packaging)
 
-    if (testFixturesComponent.services.projectOptions.get(BooleanOption.ENABLE_JAVA_RESOURCE_OPTIMIZATIONS)) {
-      taskFactory.register(
-        MergeCompressedJavaResTask.CreationAction(javaResMergingScopes, testFixturesComponent.mainVariant.packaging, testFixturesComponent)
-      )
-    } else {
-      // java resources merging task
-      taskFactory.register(
-        MergeJavaResourceTask.CreationAction(javaResMergingScopes, testFixturesComponent.mainVariant.packaging, testFixturesComponent)
-      )
-    }
+    // java resources merging task
+    taskFactory.register(
+      MergeCompressedJavaResTask.CreationAction(javaResMergingScopes, testFixturesComponent.mainVariant.packaging, testFixturesComponent)
+    )
 
     // android resources tasks
     if (testFixturesComponent.buildFeatures.androidResources) {

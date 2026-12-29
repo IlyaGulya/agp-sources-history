@@ -386,7 +386,7 @@ const UIUtils = {
               const btn = TestReportApp.getDropdownConfigs().find(c => c.dropdown === dropdownMenu)?.btn;
               if (btn) {
                 btn.setAttribute('aria-expanded', 'false');
-                btn.focus();
+                Tooltip.focusWithoutTooltip(btn);
               }
             }
           };
@@ -556,6 +556,8 @@ const Tooltip = {
   activeTarget: null,
   describedTarget: null,
   hideTimeout: null,
+  lastInputWasPointer: false,
+  suppressedFocusTarget: null,
 
   init() {
     this.element = document.getElementById('a11y-tooltip');
@@ -580,11 +582,22 @@ const Tooltip = {
     });
 
     document.body.addEventListener('focusin', (e) => {
+      if (this.suppressedFocusTarget &&
+          (e.target === this.suppressedFocusTarget || this.suppressedFocusTarget.contains(e.target))) {
+        this.suppressedFocusTarget = null;
+        return;
+      }
+      this.suppressedFocusTarget = null;
+      if (this.lastInputWasPointer) return;
       const target = this.resolveFocusTarget(e.target);
       if (target && !target.contains(e.relatedTarget)) this.show(target, e.target);
     });
 
     document.body.addEventListener('focusout', (e) => {
+      if (this.describedTarget === e.target) {
+        this.hide();
+        return;
+      }
       const target = this.resolveFocusTarget(e.target);
       if (target && !target.contains(e.relatedTarget)) {
         this.hide();
@@ -594,15 +607,48 @@ const Tooltip = {
     // Dismiss tooltip on scroll (prevent detaching from element)
     window.addEventListener('scroll', () => this.hide(), true);
 
-    // Clicking a sortable header re-renders the table head, detaching the
-    // info tooltip's target; dismiss it up front.
-    document.addEventListener('mousedown', () => {
-      if (this.element.classList.contains('info')) this.hide();
+    // Track pointer modality so clicking a button (or returning focus after a
+    // pointer-driven dropdown selection) does not pop up a focus tooltip, and
+    // dismiss any open tooltip up front on press outside the tooltip itself.
+    const onPointerDown = (e) => {
+      this.lastInputWasPointer = true;
+      if (!this.element.contains(e.target)) {
+        this.hide();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('mousedown', onPointerDown, true);
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab' || e.key?.startsWith('Arrow') ||
+          e.key === 'Enter' || e.key === ' ' || e.key === 'Home' || e.key === 'End') {
+        this.lastInputWasPointer = false;
+      }
     }, true);
 
     // Keep tooltip open when hovering over it
     this.element.addEventListener('mouseenter', () => this.clearHide());
     this.element.addEventListener('mouseleave', () => this.startHide());
+  },
+
+  /**
+   * Moves focus programmatically (e.g. returning focus to a dropdown button
+   * after closing the menu) without popping up a focus-triggered tooltip.
+   */
+  focusWithoutTooltip(el, options) {
+    if (!el || typeof el.focus !== 'function') return;
+    this.suppressedFocusTarget = el;
+    try {
+      if (options !== undefined) {
+        el.focus(options);
+      } else {
+        el.focus();
+      }
+    } finally {
+      if (this.suppressedFocusTarget === el) {
+        this.suppressedFocusTarget = null;
+      }
+    }
   },
 
   /**
@@ -616,7 +662,17 @@ const Tooltip = {
     if (!el.matches || !el.matches('button, th')) return null;
     // Skip labels inside hidden states (e.g. the Test Suite button swaps
     // between an "all" and a "selected" layout).
-    return [...el.querySelectorAll('[data-info-key], [title], [data-stored-title]')].find(n => n.getClientRects().length > 0) || null;
+    return [...el.querySelectorAll('[data-info-key], [title], [data-stored-title]')]
+      .find(n => !n.closest('.hidden') && n.getClientRects().length > 0) || null;
+  },
+
+  /**
+   * Returns the enclosing control or stat container used for vertical tooltip
+   * bounds so tooltips for nested labels (such as "Test Suite" inside the
+   * multi-line Test Suite dropdown button) never overlap the control itself.
+   */
+  resolvePositionAnchor(target) {
+    return target.closest('button, th, .stat-item') || target;
   },
 
   /** Returns {title?, body} for an info-key target, or null. */
@@ -630,6 +686,13 @@ const Tooltip = {
 
   show(target, describedEl = target) {
     this.clearHide();
+
+    // Never pop up a tooltip over a trigger whose own popup menu/dialog is open.
+    if (target.closest('[aria-haspopup][aria-expanded="true"]') ||
+        (describedEl && describedEl.closest && describedEl.closest('[aria-haspopup][aria-expanded="true"]'))) {
+      this.hide();
+      return;
+    }
 
     if ((this.activeTarget && this.activeTarget !== target) ||
         (this.describedTarget && this.describedTarget !== describedEl)) {
@@ -709,15 +772,17 @@ const Tooltip = {
     this.element.classList.remove('top', 'bottom');
     this.element.classList.add('visible');
 
-    const rect = target.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const anchor = this.resolvePositionAnchor(target);
+    const anchorRect = anchor.getBoundingClientRect();
     const tooltipRect = this.element.getBoundingClientRect();
 
-    let top = rect.top - tooltipRect.height - 10;
-    let left = rect.left + (rect.width / 2) - (tooltipRect.width / 2);
+    let top = anchorRect.top - tooltipRect.height - 10;
+    let left = targetRect.left + (targetRect.width / 2) - (tooltipRect.width / 2);
 
     // Flip if no space on top
     if (top < 10) {
-      top = rect.bottom + 10;
+      top = anchorRect.bottom + 10;
       this.element.classList.add('bottom');
     } else {
       this.element.classList.add('top');
@@ -726,8 +791,11 @@ const Tooltip = {
     // Keep within viewport horizontal bounds
     left = Math.max(10, Math.min(left, window.innerWidth - tooltipRect.width - 10));
 
-    // Position arrow to point at target center
-    const arrowX = (rect.left + rect.width / 2) - left;
+    // Position arrow to point at target center (clamped within tooltip box)
+    const rawArrowX = (targetRect.left + targetRect.width / 2) - left;
+    const arrowX = tooltipRect.width > 24
+      ? Math.max(12, Math.min(rawArrowX, tooltipRect.width - 12))
+      : rawArrowX;
     this.element.style.setProperty('--arrow-x', `${arrowX}px`);
 
     this.element.style.top = `${top}px`;
@@ -740,10 +808,14 @@ const Tooltip = {
   },
 
   clearHide() {
-    if (this.hideTimeout) clearTimeout(this.hideTimeout);
+    if (this.hideTimeout) {
+      clearTimeout(this.hideTimeout);
+      this.hideTimeout = null;
+    }
   },
 
   hide() {
+    this.clearHide();
     if (!this.element || !this.activeTarget) return;
 
     if (this.activeTarget) {
@@ -1612,7 +1684,7 @@ const TestReportApp = {
           this.state.currentFlatView = target.dataset.value;
           this.elements.groupByDropdown.classList.add('hidden');
           this.elements.groupByBtn.setAttribute('aria-expanded', 'false');
-          this.elements.groupByBtn.focus();
+          Tooltip.focusWithoutTooltip(this.elements.groupByBtn);
 
           // When changing the grouping via the dropdown, we reset all selections
           // to show the global list for that grouping, consistent with coverage report.
@@ -1750,6 +1822,7 @@ const TestReportApp = {
       const orderText = this.state.sort.order === 'asc' ? 'ascending' : 'descending';
 
       const restoreFocus = this.elements.tableHeaders.contains(document.activeElement);
+      Tooltip.hide();
       this.render();
       this.announce(`Sorted by ${headerName}, ${orderText}`);
       if (restoreFocus) {
@@ -1757,7 +1830,7 @@ const TestReportApp = {
           .find(el => el.dataset.sortBy === newSortBy);
         const focusTarget = nextTh ? (nextTh.querySelector('.rich-sort-btn') || nextTh) : null;
         if (focusTarget && typeof focusTarget.focus === 'function') {
-          focusTarget.focus();
+          Tooltip.focusWithoutTooltip(focusTarget);
         }
       }
       Navigation.push();
@@ -1966,6 +2039,7 @@ const TestReportApp = {
     if (dropdownToToggle) {
       const isHidden = dropdownToToggle.classList.contains('hidden');
       if (isHidden) {
+        Tooltip.hide();
         dropdownToToggle.classList.remove('hidden');
         if (button) button.setAttribute('aria-expanded', 'true');
 
@@ -1983,7 +2057,7 @@ const TestReportApp = {
         dropdownToToggle.classList.add('hidden');
         if (button) {
           button.setAttribute('aria-expanded', 'false');
-          button.focus();
+          Tooltip.focusWithoutTooltip(button);
         }
       }
     }
@@ -1995,7 +2069,7 @@ const TestReportApp = {
         dropdown.classList.add('hidden');
         if (btn) {
           btn.setAttribute('aria-expanded', 'false');
-          btn.focus();
+          Tooltip.focusWithoutTooltip(btn);
         }
       }
     });
@@ -4324,9 +4398,9 @@ const TestReportApp = {
     }
     if (triggerToFocus) {
       if (!wasRichDetail) {
-        triggerToFocus.focus();
+        Tooltip.focusWithoutTooltip(triggerToFocus);
       } else if (document.body.contains(triggerToFocus)) {
-        triggerToFocus.focus({ preventScroll: true });
+        Tooltip.focusWithoutTooltip(triggerToFocus, { preventScroll: true });
       }
     }
     this.activeTrigger = null;
@@ -4820,7 +4894,7 @@ function initHelpHub() {
         el.inert = false;
       });
       if (wasOpen) {
-        helpHubFab.focus();
+        Tooltip.focusWithoutTooltip(helpHubFab);
       }
       helpHubPanel.setAttribute("aria-hidden", "true");
       helpHubPanel.inert = true;

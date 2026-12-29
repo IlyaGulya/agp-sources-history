@@ -29,6 +29,7 @@ import com.android.buildanalyzer.common.TaskCategory;
 import com.android.ide.common.signing.CertificateInfo;
 import com.android.ide.common.signing.KeystoreHelper;
 import com.android.ide.common.signing.KeytoolException;
+import com.android.ide.common.signing.SigningKeyValidator;
 
 import com.google.common.collect.Maps;
 
@@ -64,10 +65,13 @@ public class SigningReportTask extends DefaultTask {
     class ComponentSigningDetails implements Serializable {
         String componentName;
         SigningConfigImpl signingConfig;
+        boolean debuggable;
 
-        ComponentSigningDetails(String componentName, SigningConfigImpl signingConfig) {
+        ComponentSigningDetails(
+                String componentName, SigningConfigImpl signingConfig, boolean debuggable) {
             this.componentName = componentName;
             this.signingConfig = signingConfig;
+            this.debuggable = debuggable;
         }
     }
 
@@ -123,9 +127,19 @@ public class SigningReportTask extends DefaultTask {
                         textOutput.withStyle(Description).text(signingInfo.sha256);
                         textOutput.println();
 
+                        textOutput.withStyle(Identifier).text("Key: ");
+                        textOutput.withStyle(Description).text(signingInfo.keyDescription);
+                        textOutput.println();
+
                         textOutput.withStyle(Identifier).text("Valid until: ");
                         DateFormat df = DateFormat.getDateInstance(DateFormat.FULL);
                         textOutput.withStyle(Description).text(df.format(signingInfo.notAfter));
+
+                        if (!details.debuggable && signingInfo.weakKeyWarning != null) {
+                            textOutput.println();
+                            textOutput.withStyle(Identifier).text("Warning: ");
+                            textOutput.withStyle(Failure).text(signingInfo.weakKeyWarning);
+                        }
                     }
                     textOutput.println();
                 }
@@ -142,7 +156,9 @@ public class SigningReportTask extends DefaultTask {
                 component ->
                         componentSigningDetails.add(
                                 new ComponentSigningDetails(
-                                        component.getName(), component.getSigningConfig())));
+                                        component.getName(),
+                                        component.getSigningConfig(),
+                                        component.getDebuggable())));
     }
 
     private static SigningInfo getSigningInfo(
@@ -165,6 +181,15 @@ public class SigningReportTask extends DefaultTask {
                 signingInfo.sha1 = getFingerprint(certificateInfo.getCertificate(), "SHA1");
                 signingInfo.sha256 = getFingerprint(certificateInfo.getCertificate(), "SHA-256");
                 signingInfo.notAfter = certificateInfo.getCertificate().getNotAfter();
+                SigningKeyValidator.ValidationResult validationResult =
+                        SigningKeyValidator.validate(certificateInfo);
+                signingInfo.keyDescription = validationResult.keyDescription();
+                if (validationResult.isWeak()
+                        && !SigningKeyValidator.isDebugCertificate(
+                                certificateInfo.getCertificate())) {
+                    signingInfo.weakKeyWarning =
+                            SigningKeyValidator.formatShortWarning(validationResult);
+                }
             } catch (KeytoolException e) {
                 signingInfo.error = e.getMessage();
             } catch (FileNotFoundException e) {
@@ -181,6 +206,8 @@ public class SigningReportTask extends DefaultTask {
         String md5;
         String sha1;
         String sha256;
+        String keyDescription;
+        String weakKeyWarning;
         Date notAfter;
         String error;
 

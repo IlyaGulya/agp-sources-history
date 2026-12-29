@@ -33,9 +33,8 @@ import java.util.Collection;
 /**
  * Bridge to invoke R8's {@code GlobalSyntheticsGenerator} and {@code D8} compiler.
  *
- * <p>Architectural Constraint: This class resides in {@code builder-r8} because {@code gradle-core}
- * cannot access shadowed R8 classes. It acts as the execution facade for {@code
- * GlobalSyntheticsGeneratorTask}.
+ * <p>Lives in {@code builder-r8} so it is loaded next to the Maven-resolved R8 in the isolated
+ * ClassLoader.
  *
  * <p>Generates a {@code .globals} file and immediately compiles it to DEX.
  *

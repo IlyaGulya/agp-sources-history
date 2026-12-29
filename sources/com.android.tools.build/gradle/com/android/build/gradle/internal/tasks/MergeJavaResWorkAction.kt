@@ -22,8 +22,6 @@ import com.android.builder.files.SerializableInputChanges
 import com.android.builder.files.ZipSnapshotRepository
 import com.android.builder.packaging.ParsedPackagingOptions
 import com.android.utils.FileUtils
-import java.io.File
-import java.io.Serializable
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
@@ -96,9 +94,6 @@ abstract class MergeJavaResWorkAction : ProfileAwareWorkAction<MergeJavaResWorkA
     mergeJavaResDelegate.run()
     cacheUpdates.forEach(Runnable::run)
   }
-
-  /** Data Structure to associate a file and it's provenance to the worker. */
-  data class SourcedInput(val input: File, val source: String) : Serializable
 
   abstract class Params : Parameters() {
     abstract val projectJavaRes: ConfigurableFileCollection

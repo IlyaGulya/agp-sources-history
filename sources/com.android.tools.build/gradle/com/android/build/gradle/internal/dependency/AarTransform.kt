@@ -54,7 +54,6 @@ import com.android.build.gradle.internal.publishing.AndroidArtifacts.ArtifactTyp
 import com.android.build.gradle.internal.publishing.AndroidArtifacts.ArtifactType.DATA_BINDING_ARTIFACT
 import com.android.build.gradle.internal.publishing.AndroidArtifacts.ArtifactType.DATA_BINDING_BASE_CLASS_LOG_ARTIFACT
 import com.android.build.gradle.internal.publishing.AndroidArtifacts.ArtifactType.JAR
-import com.android.build.gradle.internal.publishing.AndroidArtifacts.ArtifactType.JAVA_RES
 import com.android.build.gradle.internal.publishing.AndroidArtifacts.ArtifactType.JNI
 import com.android.build.gradle.internal.publishing.AndroidArtifacts.ArtifactType.LINT
 import com.android.build.gradle.internal.publishing.AndroidArtifacts.ArtifactType.MANIFEST
@@ -114,7 +113,6 @@ abstract class AarTransform : TransformAction<AarTransform.Parameters> {
 
     when (val targetType = parameters.targetType.get()) {
       CLASSES_JAR,
-      JAVA_RES,
       JAR,
       PROCESSED_JAR -> {
         // even though resources are supposed to only be in the main jar of the AAR, this
@@ -221,12 +219,10 @@ abstract class AarTransform : TransformAction<AarTransform.Parameters> {
     fun getTransformTargets(
       aarOrJarTypeToConsume: AarOrJarTypeToConsume,
       sharedLibSupportEnabled: Boolean,
-      javaResCompressionEnabled: Boolean,
     ): List<ArtifactType> {
       return listOfNotNull(
         aarOrJarTypeToConsume.jar,
         SHARED_CLASSES,
-        JAVA_RES.takeIf { !javaResCompressionEnabled },
         SHARED_JAVA_RES,
         MANIFEST,
         ANDROID_RES,

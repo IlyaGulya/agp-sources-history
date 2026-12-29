@@ -77,12 +77,32 @@ public class EmulatedProperties {
     // The maximum default RAM size; see #defaultRamSize().
     public static final Storage MAX_DEFAULT_RAM_SIZE = new Storage(2, Storage.Unit.GiB);
 
+    // The maximum default RAM size for Android Automotive devices; see #defaultRamSize().
+    public static final Storage MAX_AUTOMOTIVE_DEFAULT_RAM_SIZE = new Storage(4, Storage.Unit.GiB);
+
     /** Limit the RAM size to MAX_DEFAULT_RAM_SIZE */
     public static void restrictDefaultRamSize(@NonNull Map<String, String> deviceConfig) {
+        restrictDefaultRamSize(deviceConfig, MAX_DEFAULT_RAM_SIZE);
+    }
+
+    /** Limit the RAM size to the maximum default RAM size for the given device. */
+    public static void restrictDefaultRamSize(
+            @NonNull Map<String, String> deviceConfig, @NonNull Device device) {
+        restrictDefaultRamSize(deviceConfig, maxDefaultRamSize(device));
+    }
+
+    private static void restrictDefaultRamSize(
+            @NonNull Map<String, String> deviceConfig, @NonNull Storage maxDefaultRamSize) {
         Storage ramSize = Storage.getStorageFromString(deviceConfig.get(RAM_STORAGE_KEY));
-        if (ramSize != null && MAX_DEFAULT_RAM_SIZE.lessThan(ramSize)) {
-            deviceConfig.put(RAM_STORAGE_KEY, MAX_DEFAULT_RAM_SIZE.toIniString());
+        if (ramSize != null && maxDefaultRamSize.lessThan(ramSize)) {
+            deviceConfig.put(
+                    RAM_STORAGE_KEY,
+                    Long.toString(maxDefaultRamSize.getSizeAsUnit(Storage.Unit.MiB)));
         }
+    }
+
+    private static Storage maxDefaultRamSize(@NonNull Device device) {
+        return Device.isAutomotive(device) ? MAX_AUTOMOTIVE_DEFAULT_RAM_SIZE : MAX_DEFAULT_RAM_SIZE;
     }
 
     /**
@@ -98,10 +118,16 @@ public class EmulatedProperties {
         if (Device.isXr(device)) {
             return new Storage(4, Storage.Unit.GiB);
         }
-        return min(
-                device.getDefaultHardware().getRam(),
-                MAX_DEFAULT_RAM_SIZE,
-                comparing(Storage::getSize));
+        Storage ram =
+                min(
+                        device.getDefaultHardware().getRam(),
+                        maxDefaultRamSize(device),
+                        comparing(Storage::getSize));
+        long ramMiB = ram.getSizeAsUnit(Storage.Unit.MiB);
+        if (ramMiB > 0) {
+            return new Storage(ramMiB, Storage.Unit.MiB);
+        }
+        return ram;
     }
 
     /** Returns the default VM heap size for the given device. */

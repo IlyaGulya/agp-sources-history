@@ -120,7 +120,6 @@ import com.android.build.gradle.internal.tasks.MergeAaptProguardFilesCreationAct
 import com.android.build.gradle.internal.tasks.MergeClassesTask
 import com.android.build.gradle.internal.tasks.MergeCompressedJavaResTask
 import com.android.build.gradle.internal.tasks.MergeGeneratedProguardFilesCreationAction
-import com.android.build.gradle.internal.tasks.MergeJavaResourceTask
 import com.android.build.gradle.internal.tasks.MergeNativeLibsTask
 import com.android.build.gradle.internal.tasks.OptimizeResourcesTask
 import com.android.build.gradle.internal.tasks.PrepareLintJarForPublish
@@ -770,14 +769,10 @@ abstract class TaskManager(@JvmField protected val project: Project, @JvmField p
         }
       }
 
-    if (creationConfig.services.projectOptions[BooleanOption.ENABLE_JAVA_RESOURCE_OPTIMIZATIONS]) {
-      taskFactory.register(CompressJavaResTask.CreationAction(taskConfig))
-      // Restrict registering ExtractJavaResTask to HostTests to encourage use of the compressed artifact.
-      if (creationConfig is HostTestCreationConfig) {
-        taskFactory.register(ExtractJavaResTask.CreationAction(creationConfig))
-      }
-    } else {
-      taskFactory.register(ProcessJavaResTask.CreationAction(taskConfig))
+    taskFactory.register(CompressJavaResTask.CreationAction(taskConfig))
+    // Restrict registering ExtractJavaResTask to HostTests to encourage use of the compressed artifact.
+    if (creationConfig is HostTestCreationConfig) {
+      taskFactory.register(ExtractJavaResTask.CreationAction(creationConfig))
     }
   }
 
@@ -788,11 +783,7 @@ abstract class TaskManager(@JvmField protected val project: Project, @JvmField p
    */
   protected fun createMergeJavaResTask(creationConfig: ConsumableCreationConfig) {
     // Compute the scopes that need to be merged.
-    if (creationConfig.services.projectOptions[BooleanOption.ENABLE_JAVA_RESOURCE_OPTIMIZATIONS]) {
-      taskFactory.register(MergeCompressedJavaResTask.CreationAction(javaResMergingScopes, creationConfig.packaging, creationConfig))
-    } else {
-      taskFactory.register(MergeJavaResourceTask.CreationAction(javaResMergingScopes, creationConfig.packaging, creationConfig))
-    }
+    taskFactory.register(MergeCompressedJavaResTask.CreationAction(javaResMergingScopes, creationConfig.packaging, creationConfig))
   }
 
   protected fun createAidlTask(creationConfig: ConsumableCreationConfig) {

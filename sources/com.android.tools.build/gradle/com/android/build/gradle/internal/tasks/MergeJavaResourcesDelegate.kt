@@ -16,7 +16,6 @@
 
 package com.android.build.gradle.internal.tasks
 
-import com.android.build.api.artifact.impl.InternalScopedArtifacts
 import com.android.build.api.variant.ScopedArtifacts
 import com.android.build.gradle.internal.LoggerWrapper
 import com.android.builder.merge.DelegateIncrementalFileMergerOutput
@@ -41,20 +40,6 @@ import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
 import java.util.function.Predicate
 import org.gradle.api.logging.Logging
-
-internal class CompressedJavaResJar(val name: String, val file: File, val priority: JavaResMergingPriority)
-
-internal enum class JavaResMergingPriority(val value: Int) {
-  HIGH(0),
-  MEDIUM(1),
-  LOW(2),
-}
-
-internal fun determinePriority(scope: InternalScopedArtifacts.InternalScope) =
-  when (scope) {
-    InternalScopedArtifacts.InternalScope.FEATURES -> JavaResMergingPriority.MEDIUM
-    else -> JavaResMergingPriority.LOW
-  }
 
 internal fun determinePriority(scope: ScopedArtifacts.Scope) =
   when (scope) {

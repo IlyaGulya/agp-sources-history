@@ -44,6 +44,7 @@ import com.android.build.gradle.internal.ide.dependencies.ArtifactHandler
 import com.android.build.gradle.internal.ide.dependencies.MavenCoordinatesCacheBuildService
 import com.android.build.gradle.internal.ide.dependencies.UsesLibraryDependencyCacheBuildService
 import com.android.build.gradle.internal.ide.dependencies.getDependencyGraphBuilder
+import com.android.build.gradle.internal.plugins.KotlinMultiplatformAndroidPlugin
 import com.android.build.gradle.internal.publishing.AndroidArtifacts
 import com.android.build.gradle.internal.scope.InternalArtifactType
 import com.android.build.gradle.internal.scope.InternalArtifactType.GENERATED_RES
@@ -71,6 +72,8 @@ import com.android.ide.common.repository.AgpVersion
 import com.android.sdklib.AndroidVersion
 import com.android.tools.lint.model.DefaultLintModelAndroidArtifact
 import com.android.tools.lint.model.DefaultLintModelBuildFeatures
+import com.android.tools.lint.model.DefaultLintModelDependencies
+import com.android.tools.lint.model.DefaultLintModelDependencyGraph
 import com.android.tools.lint.model.DefaultLintModelJavaArtifact
 import com.android.tools.lint.model.DefaultLintModelLibraryResolver
 import com.android.tools.lint.model.DefaultLintModelLintOptions
@@ -148,6 +151,8 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion.Companion.DEFAULT
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
+import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 abstract class LintTool {
@@ -280,6 +285,7 @@ abstract class LintTool {
     useK2Uast: Boolean,
     returnValueOutputFile: File? = null,
     topLevelLintDsl: Boolean = !android,
+    useKlibLightElementProvider: Boolean = false,
   ) {
     val workQueue =
       if (runInProcess.get()) {
@@ -319,6 +325,7 @@ abstract class LintTool {
       parameters.lintMode.set(lintMode)
       parameters.hasBaseline.set(hasBaseline)
       parameters.useK2Uast.set(useK2Uast)
+      parameters.useKlibLightElementProvider.set(useKlibLightElementProvider)
     }
     if (await) {
       workQueue.await()
@@ -423,16 +430,17 @@ abstract class ProjectInputs {
     lintMode: LintMode,
     checkDependenciesOverride: Boolean? = null,
     isKmp: Boolean = false,
+    isCommonKmp: Boolean = false,
   ) {
     initializeFromProject(ProjectInfo(project), lintMode)
     projectType.setDisallowChanges(LintModelModuleType.JAVA_LIBRARY)
-    // Target-specific baseline for JVM targets in KMP projects, or the legacy non-target-specific
+    // Target-specific baseline for KMP projects, or the legacy non-target-specific
     // baseline (lint-baseline.xml) for non-KMP projects or backward compatibility fallback.
     val defaultBaselineFileName =
-      if (isKmp) {
-        LINT_BASELINE_JVM_FILE_NAME
-      } else {
-        LINT_BASELINE_FILE_NAME
+      when {
+        isCommonKmp -> LINT_BASELINE_COMMON_FILE_NAME
+        isKmp -> LINT_BASELINE_JVM_FILE_NAME
+        else -> LINT_BASELINE_FILE_NAME
       }
     lintOptions.initialize(
       dslLintOptions,
@@ -910,6 +918,8 @@ abstract class VariantInputs : UsesLibraryDependencyCacheBuildService {
 
   @get:Internal abstract val mavenCoordinatesCache: Property<MavenCoordinatesCacheBuildService>
 
+  @get:Classpath @get:Optional abstract val klibs: ConfigurableFileCollection
+
   /**
    * Initializes the variant inputs
    *
@@ -1134,6 +1144,7 @@ abstract class VariantInputs : UsesLibraryDependencyCacheBuildService {
     buildFeatures.initialize(variantCreationConfig)
     initializeLibraryDependencyCacheBuildService(task)
     mavenCoordinatesCache.setDisallowChanges(getBuildService(variantCreationConfig.services.buildServiceRegistry))
+    klibs.disallowChanges()
   }
 
   /**
@@ -1175,34 +1186,48 @@ abstract class VariantInputs : UsesLibraryDependencyCacheBuildService {
     jvmTargetName: String?,
     testCompileClasspath: Configuration?,
     testRuntimeClasspath: Configuration?,
+    isCommonKmp: Boolean = false,
+    ignoreTestSources: Boolean = false,
   ) {
-    if (kotlinExtensionWrapper == null) {
-      initializeForStandalone(
-        project,
-        task,
-        javaExtension,
-        projectOptions,
-        fatalOnly,
-        useModuleDependencyLintModels,
-        lintMode,
-        lintModelArtifactType,
-        testCompileClasspath,
-        testRuntimeClasspath,
-      )
-    } else {
-      initializeForStandaloneWithKotlinMultiplatform(
-        project,
-        task,
-        kotlinExtensionWrapper,
-        projectOptions,
-        fatalOnly,
-        useModuleDependencyLintModels,
-        lintMode,
-        lintModelArtifactType!!,
-        jvmTargetName,
-        testCompileClasspath,
-        testRuntimeClasspath,
-      )
+    when {
+      kotlinExtensionWrapper == null ->
+        initializeForStandalone(
+          project,
+          task,
+          javaExtension,
+          projectOptions,
+          fatalOnly,
+          useModuleDependencyLintModels,
+          lintMode,
+          lintModelArtifactType,
+          testCompileClasspath,
+          testRuntimeClasspath,
+        )
+      isCommonKmp ->
+        initializeForStandaloneWithKotlinMultiplatformCommon(
+          project,
+          task,
+          kotlinExtensionWrapper,
+          fatalOnly,
+          useModuleDependencyLintModels,
+          lintMode,
+          lintModelArtifactType,
+          ignoreTestSources,
+        )
+      else ->
+        initializeForStandaloneWithKotlinMultiplatform(
+          project,
+          task,
+          kotlinExtensionWrapper,
+          projectOptions,
+          fatalOnly,
+          useModuleDependencyLintModels,
+          lintMode,
+          lintModelArtifactType!!,
+          jvmTargetName,
+          testCompileClasspath,
+          testRuntimeClasspath,
+        )
     }
   }
 
@@ -1289,6 +1314,7 @@ abstract class VariantInputs : UsesLibraryDependencyCacheBuildService {
     extractedProguardFiles.setDisallowChanges(null)
     consumerProguardFiles.setDisallowChanges(null)
     resValues.disallowChanges()
+    klibs.disallowChanges()
   }
 
   private fun initializeForStandaloneWithKotlinMultiplatform(
@@ -1387,6 +1413,80 @@ abstract class VariantInputs : UsesLibraryDependencyCacheBuildService {
     extractedProguardFiles.setDisallowChanges(null)
     consumerProguardFiles.setDisallowChanges(null)
     resValues.disallowChanges()
+    klibs.disallowChanges()
+  }
+
+  private fun initializeForStandaloneWithKotlinMultiplatformCommon(
+    project: Project,
+    task: Task,
+    kotlinExtensionWrapper: KotlinMultiplatformExtensionWrapper,
+    fatalOnly: Boolean,
+    useModuleDependencyLintModels: Boolean,
+    lintMode: LintMode,
+    lintModelArtifactType: LintModelArtifactType?,
+    ignoreTestSources: Boolean,
+  ) {
+    val commonMainCompilation = kotlinExtensionWrapper.findCommonMainCompilation()
+    name.setDisallowChanges("commonMain")
+    this.useModuleDependencyLintModels.setDisallowChanges(useModuleDependencyLintModels)
+    if (lintModelArtifactType == MAIN || lintModelArtifactType == null) {
+      mainArtifact.set(project.objects.newInstance(AndroidArtifactInput::class.java).initializeForStandaloneWithKotlinMultiplatformCommon())
+      val sourceDirectories = project.files()
+      if (commonMainCompilation != null) {
+        if (lintMode == LintMode.ANALYSIS) {
+          klibs.from(kotlinExtensionWrapper.findCommonMainCompileDependencyFiles(commonMainCompilation))
+        }
+        commonMainCompilation.allKotlinSourceSets.forEach { sourceDirectories.from(it.kotlin.sourceDirectories) }
+      }
+      mainSourceProvider.set(
+        project.objects
+          .newInstance(SourceProviderInput::class.java)
+          .initializeForStandaloneWithKotlinMultiplatform(sourceDirectories, lintMode, unitTestOnly = false)
+      )
+    }
+    mainArtifact.disallowChanges()
+    mainSourceProvider.disallowChanges()
+    if (!fatalOnly && !ignoreTestSources && (lintModelArtifactType == UNIT_TEST || lintModelArtifactType == null)) {
+      // KGP does not create a metadata compilation for commonTest, so commonTest is analyzed
+      // alongside commonMain (resolving commonMain symbols from source and sharing commonMain
+      // metadata klibs; commonTest-only external dependencies are not currently resolved).
+      val commonTestSourceSet = kotlinExtensionWrapper.findCommonTestSourceSet()
+      if (commonTestSourceSet != null) {
+        testArtifact.set(project.objects.newInstance(JavaArtifactInput::class.java).initializeForStandaloneWithKotlinMultiplatformCommon())
+        val sourceDirectories = project.files(commonTestSourceSet.kotlin.sourceDirectories)
+        hostTestSourceProvider.set(
+          project.objects
+            .newInstance(SourceProviderInput::class.java)
+            .initializeForStandaloneWithKotlinMultiplatform(sourceDirectories, lintMode, unitTestOnly = true)
+        )
+      }
+    }
+    klibs.disallowChanges()
+    testArtifact.disallowChanges()
+    hostTestSourceProvider.disallowChanges()
+    androidTestArtifact.disallowChanges()
+    testFixturesArtifact.disallowChanges()
+    namespace.setDisallowChanges("")
+    minSdkVersion.initializeEmpty()
+    targetSdkVersion.initializeEmpty()
+    manifestPlaceholders.disallowChanges()
+    resourceConfigurations.disallowChanges()
+    debuggable.setDisallowChanges(true)
+    shrinkable.setDisallowChanges(false)
+    useSupportLibraryVectorDrawables.setDisallowChanges(false)
+    mergedManifest.setDisallowChanges(null)
+    manifestMergeReport.setDisallowChanges(null)
+    sourceProviders.add(mainSourceProvider)
+    sourceProviders.disallowChanges()
+    androidTestSourceProvider.disallowChanges()
+    testFixturesSourceProvider.disallowChanges()
+    buildFeatures.initializeForStandalone()
+    initializeLibraryDependencyCacheBuildService(task)
+    mavenCoordinatesCache.setDisallowChanges(getBuildService(project.gradle.sharedServices))
+    proguardFiles.setDisallowChanges(null)
+    extractedProguardFiles.setDisallowChanges(null)
+    consumerProguardFiles.setDisallowChanges(null)
+    resValues.disallowChanges()
   }
 
   fun toLintModel(module: LintModelModule, partialResultsDir: File? = null, desugaredMethodsFiles: Collection<File>): LintModelVariant {
@@ -1420,6 +1520,7 @@ abstract class VariantInputs : UsesLibraryDependencyCacheBuildService {
       libraryResolver = DefaultLintModelLibraryResolver(dependencyCaches.libraryMap),
       partialResultsDir = partialResultsDir,
       desugaredMethodsFiles = desugaredMethodsFiles,
+      klibs = klibs.files.toList(),
     )
   }
 }
@@ -1904,6 +2005,19 @@ abstract class AndroidArtifactInput : ArtifactInput() {
     return this
   }
 
+  fun initializeForStandaloneWithKotlinMultiplatformCommon(): AndroidArtifactInput {
+    applicationId.setDisallowChanges("")
+    generatedSourceFolders.disallowChanges()
+    generatedResourceFolders.disallowChanges()
+    desugaredMethodsFiles.disallowChanges()
+    classesOutputDirectories.disallowChanges()
+    warnIfProjectTreatedAsExternalDependency.setDisallowChanges(false)
+    ignoreUnexpectedArtifactTypes.setDisallowChanges(true)
+    artifactCollectionsInputs.disallowChanges()
+    finalizeEmptyProjectDependencyLintArtifacts()
+    return this
+  }
+
   internal fun toLintModel(dependencyCaches: DependencyCaches, type: LintModelArtifactType): LintModelAndroidArtifact {
     return DefaultLintModelAndroidArtifact(
       applicationId.get(),
@@ -2166,6 +2280,15 @@ abstract class JavaArtifactInput : ArtifactInput() {
     return this
   }
 
+  fun initializeForStandaloneWithKotlinMultiplatformCommon(): JavaArtifactInput {
+    classesOutputDirectories.disallowChanges()
+    warnIfProjectTreatedAsExternalDependency.setDisallowChanges(false)
+    ignoreUnexpectedArtifactTypes.setDisallowChanges(true)
+    artifactCollectionsInputs.disallowChanges()
+    finalizeEmptyProjectDependencyLintArtifacts()
+    return this
+  }
+
   internal fun toLintModel(dependencyCaches: DependencyCaches, type: LintModelArtifactType): LintModelJavaArtifact {
     return DefaultLintModelJavaArtifact(computeDependencies(dependencyCaches), classesOutputDirectories.files.toList(), type)
   }
@@ -2176,7 +2299,7 @@ abstract class ArtifactInput {
 
   @get:Classpath abstract val classesOutputDirectories: ConfigurableFileCollection
 
-  @get:Nested abstract val artifactCollectionsInputs: Property<ArtifactCollectionsInputs>
+  @get:Nested @get:Optional abstract val artifactCollectionsInputs: Property<ArtifactCollectionsInputs>
 
   @get:Classpath
   @get:Optional
@@ -2332,6 +2455,23 @@ abstract class ArtifactInput {
     compileLintPartialResultsFileCollection.disallowChanges()
   }
 
+  protected fun finalizeEmptyProjectDependencyLintArtifacts() {
+    projectRuntimeLintModels.disallowChanges()
+    projectRuntimeLintModelsFileCollection.disallowChanges()
+    projectCompileLintModels.disallowChanges()
+    projectCompileLintModelsFileCollection.disallowChanges()
+    runtimeLintModelMetadata.disallowChanges()
+    runtimeLintModelMetadataFileCollection.disallowChanges()
+    compileLintModelMetadata.disallowChanges()
+    compileLintModelMetadataFileCollection.disallowChanges()
+    runtimeLintPartialResults.disallowChanges()
+    runtimeLintPartialResultsFileCollection.disallowChanges()
+    compileLintPartialResults.disallowChanges()
+    compileLintPartialResultsFileCollection.disallowChanges()
+    baseModuleLintModel.disallowChanges()
+    baseModuleLintModelFileCollection.disallowChanges()
+  }
+
   protected fun initializeBaseModuleLintModel(variantDependencies: VariantDependencies) {
     val artifactCollection =
       variantDependencies.getArtifactCollectionForToolingModel(
@@ -2345,7 +2485,13 @@ abstract class ArtifactInput {
 
   internal fun computeDependencies(dependencyCaches: DependencyCaches): LintModelDependencies {
 
-    val artifactCollectionsInputs = artifactCollectionsInputs.get()
+    val artifactCollectionsInputs =
+      artifactCollectionsInputs.orNull
+        ?: return DefaultLintModelDependencies(
+          compileDependencies = DefaultLintModelDependencyGraph(emptyList(), DefaultLintModelLibraryResolver(emptyMap())),
+          packageDependencies = DefaultLintModelDependencyGraph(emptyList(), DefaultLintModelLibraryResolver(emptyMap())),
+          libraryResolver = DefaultLintModelLibraryResolver(emptyMap()),
+        )
 
     val artifactHandler: ArtifactHandler<LintModelLibrary> =
       if (projectRuntimeLintModels.isPresent) {
@@ -2464,9 +2610,9 @@ abstract class UastInputs {
     if (!isKotlinPluginAppliedInTheSameClassloader(project) && !useBuiltInKotlinSupport) {
       return
     }
-    val kotlinCompileTaskProvider: TaskProvider<KotlinCompile> =
+    val kotlinCompileTaskProvider: TaskProvider<out KotlinCompilationTask<*>> =
       try {
-        project.tasks.withType(KotlinCompile::class.java).named(kotlinCompileTaskName)
+        project.tasks.withType(KotlinCompilationTask::class.java).named(kotlinCompileTaskName)
       } catch (e: UnknownDomainObjectException) {
         return
       }
@@ -2571,6 +2717,41 @@ internal fun getLintMavenArtifactVersion(
  * When using this class, perform a runtime check that the Kotlin Gradle plugin is applied.
  */
 class KotlinMultiplatformExtensionWrapper(val kotlinExtension: KotlinMultiplatformExtension) {
+
+  /**
+   * Returns true if this KMP project has an Android target (either via `com.android.kotlin.multiplatform.library` or legacy
+   * `androidTarget()` / Android plugins).
+   */
+  internal fun hasAndroidTarget(project: Project): Boolean =
+    kotlinExtension.targets.any {
+      it.platformType == KotlinPlatformType.androidJvm || it.name == KotlinMultiplatformAndroidPlugin.ANDROID_TARGET_NAME
+    } || project.pluginManager.hasPlugin("com.android.base") || project.pluginManager.hasPlugin("com.android.kotlin.multiplatform.library")
+
+  /** Returns the `commonMain` metadata compilation for this KMP project, or null if unavailable. */
+  internal fun findCommonMainCompilation(): KotlinCompilation<out Any>? {
+    val metadataTarget = kotlinExtension.targets.firstOrNull { it.platformType == KotlinPlatformType.common } ?: return null
+    return metadataTarget.compilations.findByName("commonMain")
+      ?: metadataTarget.compilations.findByName(KotlinCompilation.MAIN_COMPILATION_NAME)
+  }
+
+  /**
+   * Returns the compile dependency files (klibs) for `commonMain`. For multi-target KMP projects, KGP creates a `commonMain` metadata
+   * compilation whose `compileDependencyFiles` carries the metadata klibs. For single-target non-JVM KMP projects (e.g. `js()` alone), KGP
+   * does not create a `commonMain` metadata compilation and `metadata`'s legacy `main` compilation has empty `compileDependencyFiles`, so
+   * fall back to the sole platform target's `main` compilation.
+   */
+  internal fun findCommonMainCompileDependencyFiles(commonMainCompilation: KotlinCompilation<out Any>): FileCollection {
+    if (commonMainCompilation.name == KotlinSourceSet.COMMON_MAIN_SOURCE_SET_NAME) {
+      return commonMainCompilation.compileDependencyFiles
+    }
+    val solePlatformTarget = kotlinExtension.targets.filter { it.platformType != KotlinPlatformType.common }.singleOrNull()
+    val soleTargetMainCompilation = solePlatformTarget?.compilations?.findByName(KotlinCompilation.MAIN_COMPILATION_NAME)
+    return soleTargetMainCompilation?.compileDependencyFiles ?: commonMainCompilation.compileDependencyFiles
+  }
+
+  /** Returns the `commonTest` source set for this KMP project, or null if absent. */
+  internal fun findCommonTestSourceSet(): KotlinSourceSet? =
+    kotlinExtension.sourceSets.findByName(KotlinSourceSet.COMMON_TEST_SOURCE_SET_NAME)
 
   /**
    * Returns the runtime and compile dependency configurations for the main compilations of the JVM targets named in [jvmTargetNames],

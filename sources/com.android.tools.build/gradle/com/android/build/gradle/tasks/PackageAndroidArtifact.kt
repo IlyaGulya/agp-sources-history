@@ -35,6 +35,7 @@ import com.android.build.gradle.internal.core.Abi
 import com.android.build.gradle.internal.dependency.AndroidAttributes
 import com.android.build.gradle.internal.dsl.ModulePropertyKey.BooleanWithDefault
 import com.android.build.gradle.internal.dsl.ModulePropertyKey.OptionalString
+import com.android.build.gradle.internal.errors.MessageReceiverImpl
 import com.android.build.gradle.internal.manifest.parseManifest
 import com.android.build.gradle.internal.packaging.IncrementalPackagerBuilder
 import com.android.build.gradle.internal.publishing.AndroidArtifacts
@@ -57,6 +58,7 @@ import com.android.build.gradle.internal.workeractions.DecoratedWorkParameters
 import com.android.build.gradle.internal.workeractions.WorkActionAdapter
 import com.android.build.gradle.options.BooleanOption
 import com.android.build.gradle.options.StringOption
+import com.android.build.gradle.options.SyncOptions
 import com.android.build.gradle.tasks.PackageApplication.Companion.recordMetrics
 import com.android.builder.core.DefaultManifestParser
 import com.android.builder.core.ManifestAttributeSupplier
@@ -79,6 +81,7 @@ import com.google.common.io.ByteStreams
 import java.io.*
 import java.nio.file.Files
 import java.util.*
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Consumer
 import java.util.stream.Collectors
 import java.util.stream.Stream
@@ -243,6 +246,10 @@ abstract class PackageAndroidArtifact : NewIncrementalTask(), SigningInputs, Use
 
   @get:Input abstract val buildAllAbis: Property<Boolean>
 
+  @get:Internal abstract val suppressWeakSigningKeyWarning: Property<Boolean>
+
+  @get:Internal abstract val errorFormatMode: Property<SyncOptions.ErrorFormatMode>
+
   override fun doTaskAction(inputChanges: InputChanges) {
     if (!inputChanges.isIncremental) {
       checkFileNameUniqueness()
@@ -259,6 +266,7 @@ abstract class PackageAndroidArtifact : NewIncrementalTask(), SigningInputs, Use
 
   private fun configure(changedResourceFiles: HashSet<File>, changes: InputChanges): (BuiltArtifact, Directory, SplitterParams) -> File {
     val outputsHandler = outputsHandler.get()
+    val warningAssigned = AtomicBoolean(false)
     return { builtArtifact: BuiltArtifact, _: Directory?, parameter: SplitterParams ->
       val variantOutput = outputsHandler.getOutput((builtArtifact as BuiltArtifactImpl).variantOutputConfiguration)
       parameter.variantOutput.set(variantOutput)
@@ -357,6 +365,8 @@ abstract class PackageAndroidArtifact : NewIncrementalTask(), SigningInputs, Use
         if (changes.isIncremental) IncrementalPackagerBuilder.BuildType.INCREMENTAL else IncrementalPackagerBuilder.BuildType.CLEAN
       )
       parameter.pageSize.set(pageSize)
+      parameter.suppressWeakSigningKeyWarning.set(suppressWeakSigningKeyWarning.get() || !warningAssigned.compareAndSet(false, true))
+      parameter.errorFormatMode.set(errorFormatMode)
       outputFile
     }
   }
@@ -410,6 +420,8 @@ abstract class PackageAndroidArtifact : NewIncrementalTask(), SigningInputs, Use
     @get:Optional abstract val versionControlInfoFile: Property<SerializableInputChanges>
 
     abstract val pageSize: Property<Long>
+    abstract val suppressWeakSigningKeyWarning: Property<Boolean>
+    abstract val errorFormatMode: Property<SyncOptions.ErrorFormatMode>
   }
 
   abstract class IncrementalSplitterRunnable : WorkActionAdapter<SplitterParams> {
@@ -695,6 +707,10 @@ abstract class PackageAndroidArtifact : NewIncrementalTask(), SigningInputs, Use
       packageAndroidArtifact.allInputFilesWithNameOnlyPathSensitivity.disallowChanges()
       packageAndroidArtifact.allClasspathInputFiles.disallowChanges()
       packageAndroidArtifact.pageSize.setDisallowChanges(getPageSize(creationConfig))
+      packageAndroidArtifact.suppressWeakSigningKeyWarning.setDisallowChanges(
+        creationConfig.debuggable || projectOptions[BooleanOption.SUPPRESS_WEAK_SIGNING_KEY_WARNING]
+      )
+      packageAndroidArtifact.errorFormatMode.setDisallowChanges(SyncOptions.getErrorFormatMode(projectOptions))
     }
 
     protected open fun finalConfigure(task: TaskT) {
@@ -961,6 +977,7 @@ abstract class PackageAndroidArtifact : NewIncrementalTask(), SigningInputs, Use
       }
       val dependencyData =
         if (params.dependencyDataFile.isPresent) Files.readAllBytes(params.dependencyDataFile.get().asFile.toPath()) else null
+      val messageReceiver = MessageReceiverImpl(params.errorFormatMode.get(), Logging.getLogger(PackageAndroidArtifact::class.java))
       IncrementalPackagerBuilder(params.packagerMode.get())
         .withOutputFile(outputFile)
         .withSigning(
@@ -968,6 +985,8 @@ abstract class PackageAndroidArtifact : NewIncrementalTask(), SigningInputs, Use
           loadSigningConfigVersions(params.signingConfigVersionsFile.get().asFile),
           params.minSdkVersion.get(),
           dependencyData,
+          params.suppressWeakSigningKeyWarning.get(),
+          messageReceiver,
         )
         .withCreatedBy(params.createdBy.get())
         .withNativeLibraryPackagingMode(nativeLibsPackagingMode)

@@ -48,7 +48,7 @@ interface JavaCompileCreationConfig : TaskCreationConfig {
 
   val compileSdkHashString: String
   val compileOptions: CompileOptions
-  val annotationProcessor: AnnotationProcessor
+  val annotationProcessor: AnnotationProcessor?
 
   val bootClasspath: Provider<List<RegularFile>>
   val compileClasspath: FileCollection

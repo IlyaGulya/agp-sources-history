@@ -220,11 +220,13 @@ object XMLTransformer {
   private fun parseMethod(methodNode: Element, variantName: String, classReportBuilder: ClassReportBuilder) {
     val methodName = (methodNode.getAttribute(ATTR_NAME) + methodNode.getAttribute(ATTR_DESC)).takeIf { it.isNotEmpty() } ?: VALUE_DEFAULT
     val methodLine = methodNode.getAttribute(ATTR_LINE).toIntOrNull() ?: 0
-
-    classReportBuilder.methods
-      .getOrPut(methodName) { MethodReportBuilder(methodName) }
-      .variantLineNumbers
-      .add(VariantLineNumber(variantName, methodLine))
+    val variantLineNumbers = classReportBuilder.methods.getOrPut(methodName) { MethodReportBuilder(methodName) }.variantLineNumbers
+    val existingIndex = variantLineNumbers.indexOfFirst { it.variantName == variantName }
+    if (existingIndex == -1) {
+      variantLineNumbers.add(VariantLineNumber(variantName, methodLine))
+    } else if (variantLineNumbers[existingIndex].lineNumber <= 0 && methodLine > 0) {
+      variantLineNumbers[existingIndex] = VariantLineNumber(variantName, methodLine)
+    }
   }
 
   private fun parseSourceFile(

@@ -88,8 +88,10 @@ internal class JavaCompileCreationConfigForTestSuite(
   override val compileOptions: CompileOptions
     get() = testedVariant.global.compileOptions
 
-  override val annotationProcessor: AnnotationProcessor
-    get() = testedVariant.javaCompilation.annotationProcessor
+  // Test suites do not declare annotation processors; delegating to testedVariant would leak its
+  // processors and output-bearing argument providers (such as data binding) and lock its options.
+  override val annotationProcessor: AnnotationProcessor?
+    get() = null
 
   override val bootClasspath: Provider<List<RegularFile>>
     get() = testedVariant.global.bootClasspath
@@ -104,7 +106,7 @@ internal class JavaCompileCreationConfigForTestSuite(
     get() = null
 
   override val annotationProcessorPath: FileCollection?
-    get() = testedVariant.getAnnotationProcessorJars()
+    get() = null
 
   override val name: String
     get() = sourceContainer.identifier

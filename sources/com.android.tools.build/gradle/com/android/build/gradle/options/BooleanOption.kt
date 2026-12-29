@@ -323,6 +323,9 @@ enum class BooleanOption(
   /** Suppresses the warning shown when package attribute is present in the main manifest, and is equal to the component's namespace. */
   SUPPRESS_MANIFEST_PACKAGE_WARNING("android.experimental.suppressManifestPackageWarning", false, FeatureStage.Experimental),
 
+  /** Suppresses the warning shown when signing an APK or AAB with a weak signing key. */
+  SUPPRESS_WEAK_SIGNING_KEY_WARNING("android.experimental.suppressWeakSigningKeyWarning", false, FeatureStage.Experimental),
+
   /** Whether to disable AGP's addition of the -Xuse-inline-scopes-numbers flag for KotlinCompile tasks. */
   DISABLE_INLINE_SCOPES_NUMBERS("android.kotlin.disableInlineScopesNumbers", false, FeatureStage.Experimental),
 
@@ -430,6 +433,17 @@ enum class BooleanOption(
    */
   LINT_DEFAULT_BASELINE_CONVENTION(
     "android.experimental.lint.defaultBaselineConvention",
+    false,
+    FeatureStage.Experimental,
+    futureStage = FutureStage(Version.VERSION_10_0, true, FeatureStage.Experimental),
+  ),
+
+  /**
+   * When enabled, applying `com.android.lint` to a Kotlin Multiplatform project with no Android or JVM targets registers lint tasks to
+   * analyze `commonMain` (and `commonTest` unless test sources are ignored).
+   */
+  LINT_KMP_COMMON_MAIN(
+    "android.experimental.lint.kmpCommonMain",
     false,
     FeatureStage.Experimental,
     futureStage = FutureStage(Version.VERSION_10_0, true, FeatureStage.Experimental),
