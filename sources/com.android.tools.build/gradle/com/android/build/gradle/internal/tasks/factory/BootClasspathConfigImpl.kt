@@ -17,7 +17,6 @@
 package com.android.build.gradle.internal.tasks.factory
 
 import com.android.build.gradle.internal.SdkComponentsBuildService
-import com.android.build.gradle.internal.dependency.VariantDependencies
 import com.android.build.gradle.internal.dsl.CommonExtensionImpl
 import com.android.build.gradle.internal.publishing.AndroidArtifacts
 import com.android.build.gradle.internal.scope.BootClasspathBuilder
@@ -171,18 +170,19 @@ class BootClasspathConfigImpl(
     property
   }
 
-  // Only create the configuration if it's needed in configuration stage
+  // Only create the configuration if it's needed in configuration stage. It's detached because that can be while Gradle iterates over the
+  // configurations of the project, such as for the outgoingVariants task, which fails if one is added.
   val androidJar: Configuration by lazy {
-    val androidJarConfig: Configuration = project.configurations.maybeCreate(VariantDependencies.CONFIG_NAME_ANDROID_APIS)
-    androidJarConfig.description = "Configuration providing various types of Android JAR file"
-    androidJarConfig.isCanBeConsumed = false
-
-    project.dependencies.add(
-      VariantDependencies.CONFIG_NAME_ANDROID_APIS,
-      project.files(Callable { versionedSdkLoaderService.versionedSdkLoader.flatMap { it.androidJarProvider }.orNull } as Callable<*>),
-    )
-
-    androidJarConfig
+    project.configurations
+      .detachedConfiguration(
+        project.dependencies.create(
+          project.files(Callable { versionedSdkLoaderService.versionedSdkLoader.flatMap { it.androidJarProvider }.orNull } as Callable<*>)
+        )
+      )
+      .also {
+        it.description = "Configuration providing various types of Android JAR file"
+        it.isCanBeConsumed = false
+      }
   }
 
   override val mockableJarArtifact: FileCollection by lazy {

@@ -38,5 +38,5 @@ internal fun parseSingleCounter(counters: List<Element>, type: String): Coverage
 
 internal fun calculatePercent(covered: Int, total: Int): Int? {
   if (total == 0) return null
-  return (covered * 100) / total
+  return ((covered.toLong() * 100L) / total).toInt()
 }

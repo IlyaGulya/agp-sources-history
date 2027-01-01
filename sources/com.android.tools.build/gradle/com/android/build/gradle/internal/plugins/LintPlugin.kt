@@ -232,7 +232,7 @@ abstract class LintPlugin : Plugin<Project> {
       // Analyze pure non-JVM KMP commonMain + commonTest together in a single invocation so
       // commonTest resolves commonMain symbols directly from source without compiling metadata.
       val isPerComponentLintAnalysis = !isCommonKmp && (isKmp || taskCreationServices.projectOptions.get(LINT_ANALYSIS_PER_COMPONENT))
-      val lintReportAggregation = !isCommonKmp && taskCreationServices.projectOptions.get(LINT_REPORT_AGGREGATION)
+      val lintReportAggregation = taskCreationServices.projectOptions.get(LINT_REPORT_AGGREGATION)
       val jvmTargetNames = if (isCommonKmp) emptyList() else kmpJvmTargetNames ?: listOf("jvm")
       val taskSuffix = if (isCommonKmp) "Common" else "Jvm"
       val targetLabel = if (isCommonKmp) "common KMP" else "JVM"
@@ -664,6 +664,20 @@ abstract class LintPlugin : Plugin<Project> {
         }
       } else {
         val standaloneKotlinExtension = if (isCommonKmp) kotlinExtensionWrapper else null
+        if (isCommonKmp) {
+          // Register transitive pure-KMP lint producer/consumer configurations lazily during
+          // evaluation so multi-hop commonMainImplementation project deps propagate lint artifacts.
+          kotlinExtensionWrapper?.registerCommonMainLintRuntimeElementsConfiguration(project)
+          kotlinExtensionWrapper?.registerCommonMainLintDependenciesConfiguration(project)
+        }
+        // Register the clean commonTest external-klib configuration lazily here (outside task
+        // configuration) so resolving commonTest external klibs never triggers main compilation.
+        val commonTestCompileClasspath =
+          if (isCommonKmp && !lintOptions!!.ignoreTestSources) {
+            kotlinExtensionWrapper?.registerCommonTestCompileClasspathConfiguration(project)
+          } else {
+            null
+          }
         val lintAnalysisTask =
           project.tasks.register("lintAnalyze$taskSuffix", AndroidLintAnalysisTask::class.java) { task ->
             task.description = "Runs $targetLabel lint analysis for project `${project.name}`"
@@ -677,20 +691,20 @@ abstract class LintPlugin : Plugin<Project> {
               fatalOnly = false,
               jvmTargetName = null,
               uastReferenceKotlinCompileTaskName,
+              testCompileClasspath = commonTestCompileClasspath?.get(),
               isCommonKmp = isCommonKmp,
             )
           }
         AndroidLintAnalysisTask.registerOutputArtifacts(lintAnalysisTask, InternalMultipleArtifactType.LINT_PARTIAL_RESULTS, artifacts)
-        if (!isCommonKmp) {
-          publishLintArtifact(
-            project,
-            lintAnalysisTask.flatMap { it.partialResultsDirectory },
-            AndroidArtifacts.ArtifactType.LINT_PARTIAL_RESULTS,
-            javaExtension,
-            kotlinExtensionWrapper = null,
-            jvmTargetName = null,
-          )
-        }
+        publishLintArtifact(
+          project,
+          lintAnalysisTask.flatMap { it.partialResultsDirectory },
+          AndroidArtifacts.ArtifactType.LINT_PARTIAL_RESULTS,
+          javaExtension,
+          kotlinExtensionWrapper = standaloneKotlinExtension,
+          jvmTargetName = null,
+          isCommonKmp = isCommonKmp,
+        )
         val lintVitalAnalysisTask =
           project.tasks.register("lintVitalAnalyze$taskSuffix", AndroidLintAnalysisTask::class.java) { task ->
             task.description = "Runs $targetLabel lint analysis on just the fatal issues for project `${project.name}`"
@@ -712,16 +726,15 @@ abstract class LintPlugin : Plugin<Project> {
           InternalMultipleArtifactType.LINT_VITAL_PARTIAL_RESULTS,
           artifacts,
         )
-        if (!isCommonKmp) {
-          publishLintArtifact(
-            project,
-            lintVitalAnalysisTask.flatMap { it.partialResultsDirectory },
-            AndroidArtifacts.ArtifactType.LINT_VITAL_PARTIAL_RESULTS,
-            javaExtension,
-            kotlinExtensionWrapper = null,
-            jvmTargetName = null,
-          )
-        }
+        publishLintArtifact(
+          project,
+          lintVitalAnalysisTask.flatMap { it.partialResultsDirectory },
+          AndroidArtifacts.ArtifactType.LINT_VITAL_PARTIAL_RESULTS,
+          javaExtension,
+          kotlinExtensionWrapper = standaloneKotlinExtension,
+          jvmTargetName = null,
+          isCommonKmp = isCommonKmp,
+        )
 
         val lintModelWriterTask =
           project.tasks.register("generate${taskSuffix}LintModel", LintModelWriterTask::class.java) { task ->
@@ -738,16 +751,15 @@ abstract class LintPlugin : Plugin<Project> {
             )
           }
         LintModelWriterTask.registerOutputArtifacts(lintModelWriterTask, LINT_REPORT_LINT_MODEL, artifacts)
-        if (!isCommonKmp) {
-          publishLintArtifact(
-            project,
-            lintModelWriterTask.flatMap { it.outputDirectory },
-            AndroidArtifacts.ArtifactType.LINT_MODEL,
-            javaExtension,
-            kotlinExtensionWrapper = null,
-            jvmTargetName = null,
-          )
-        }
+        publishLintArtifact(
+          project,
+          lintModelWriterTask.flatMap { it.outputDirectory },
+          AndroidArtifacts.ArtifactType.LINT_MODEL,
+          javaExtension,
+          kotlinExtensionWrapper = standaloneKotlinExtension,
+          jvmTargetName = null,
+          isCommonKmp = isCommonKmp,
+        )
         val lintVitalModelWriterTask =
           project.tasks.register("generateLintVital${taskSuffix}LintModel", LintModelWriterTask::class.java) { task ->
             task.configureForStandalone(
@@ -763,44 +775,42 @@ abstract class LintPlugin : Plugin<Project> {
             )
           }
         LintModelWriterTask.registerOutputArtifacts(lintVitalModelWriterTask, LINT_VITAL_REPORT_LINT_MODEL, artifacts)
-        if (!isCommonKmp) {
-          publishLintArtifact(
-            project,
-            lintVitalModelWriterTask.flatMap { it.outputDirectory },
-            AndroidArtifacts.ArtifactType.LINT_VITAL_LINT_MODEL,
-            javaExtension,
-            kotlinExtensionWrapper = null,
-            jvmTargetName = null,
-          )
-        }
+        publishLintArtifact(
+          project,
+          lintVitalModelWriterTask.flatMap { it.outputDirectory },
+          AndroidArtifacts.ArtifactType.LINT_VITAL_LINT_MODEL,
+          javaExtension,
+          kotlinExtensionWrapper = standaloneKotlinExtension,
+          jvmTargetName = null,
+          isCommonKmp = isCommonKmp,
+        )
       }
-      if (!isCommonKmp) {
-        val lintModelMetadataWriterTask =
-          project.tasks.register("writeJvmLintModelMetadata", LintModelMetadataTask::class.java) { task ->
-            task.configureForStandalone(project)
-          }
-        LintModelMetadataTask.registerOutputArtifacts(lintModelMetadataWriterTask, artifacts)
-        if (isPerComponentLintAnalysis) {
-          for (jvmTargetName in jvmTargetNames) {
-            publishLintArtifact(
-              project,
-              lintModelMetadataWriterTask.flatMap { it.outputFile },
-              AndroidArtifacts.ArtifactType.LINT_MODEL_METADATA,
-              javaExtension,
-              kotlinExtensionWrapper,
-              jvmTargetName,
-            )
-          }
-        } else {
+      val lintModelMetadataWriterTask =
+        project.tasks.register("write${taskSuffix}LintModelMetadata", LintModelMetadataTask::class.java) { task ->
+          task.configureForStandalone(project)
+        }
+      LintModelMetadataTask.registerOutputArtifacts(lintModelMetadataWriterTask, artifacts)
+      if (isPerComponentLintAnalysis) {
+        for (jvmTargetName in jvmTargetNames) {
           publishLintArtifact(
             project,
             lintModelMetadataWriterTask.flatMap { it.outputFile },
             AndroidArtifacts.ArtifactType.LINT_MODEL_METADATA,
             javaExtension,
-            kotlinExtensionWrapper = null,
-            jvmTargetName = null,
+            kotlinExtensionWrapper,
+            jvmTargetName,
           )
         }
+      } else {
+        publishLintArtifact(
+          project,
+          lintModelMetadataWriterTask.flatMap { it.outputFile },
+          AndroidArtifacts.ArtifactType.LINT_MODEL_METADATA,
+          javaExtension,
+          kotlinExtensionWrapper = if (isCommonKmp) kotlinExtensionWrapper else null,
+          jvmTargetName = null,
+          isCommonKmp = isCommonKmp,
+        )
       }
       if (LintTaskManager.needsCopyReportTask(lintOptions!!)) {
         val copyLintReportsTask =
@@ -841,22 +851,38 @@ abstract class LintPlugin : Plugin<Project> {
     javaExtension: JavaPluginExtension,
     kotlinExtensionWrapper: KotlinMultiplatformExtensionWrapper?,
     jvmTargetName: String?,
+    isCommonKmp: Boolean = false,
   ) {
+    if (isCommonKmp) {
+      kotlinExtensionWrapper?.registerCommonMainLintRuntimeElementsConfiguration(project)?.configure { configuration ->
+        publishArtifactToConfiguration(
+          configuration,
+          provider,
+          artifactType,
+          artifactType.getAttributes { type, name -> projectServices.objectFactory.named(type, name) },
+          isDirectory = true,
+        )
+      }
+      return
+    }
     val configurationNames: List<String> =
-      if (kotlinExtensionWrapper == null) {
-        val mainSourceSet = javaExtension.sourceSets.getByName(SourceSet.MAIN_SOURCE_SET_NAME)
-        listOf(mainSourceSet.runtimeElementsConfigurationName, mainSourceSet.apiElementsConfigurationName)
-      } else {
-        val jvmTarget = jvmTargetName?.let { kotlinExtensionWrapper.kotlinExtension.targets.findByName(it) }
-        val jvmMainCompilation = jvmTarget?.compilations?.findByName("main")
-        if (jvmMainCompilation != null) {
-          listOf(jvmTarget.apiElementsConfigurationName, jvmTarget.runtimeElementsConfigurationName)
-        } else {
-          emptyList()
+      when {
+        kotlinExtensionWrapper == null -> {
+          val mainSourceSet = javaExtension.sourceSets.getByName(SourceSet.MAIN_SOURCE_SET_NAME)
+          listOf(mainSourceSet.runtimeElementsConfigurationName, mainSourceSet.apiElementsConfigurationName)
+        }
+        else -> {
+          val jvmTarget = jvmTargetName?.let { kotlinExtensionWrapper.kotlinExtension.targets.findByName(it) }
+          val jvmMainCompilation = jvmTarget?.compilations?.findByName("main")
+          if (jvmMainCompilation != null) {
+            listOf(jvmTarget.apiElementsConfigurationName, jvmTarget.runtimeElementsConfigurationName)
+          } else {
+            emptyList()
+          }
         }
       }
     configurationNames.forEach { configurationName ->
-      project.configurations.getByName(configurationName) { configuration ->
+      project.configurations.findByName(configurationName)?.let { configuration ->
         publishArtifactToConfiguration(
           configuration,
           provider,

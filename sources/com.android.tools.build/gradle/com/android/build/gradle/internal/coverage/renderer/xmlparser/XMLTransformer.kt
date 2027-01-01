@@ -246,7 +246,7 @@ object XMLTransformer {
     val relativePath = sourceFileObject.relativeTo(projectBaseDir).path.replace(File.separatorChar, '/')
     val pathPrefixToPackage =
       if (packagePath.isNotEmpty()) {
-        relativePath.substringBefore(packagePath)
+        relativePath.removeSuffix("$packagePath$sourceFileName")
       } else {
         // Handle default package case
         val lastSlashIndex = relativePath.lastIndexOf('/')
@@ -269,10 +269,10 @@ object XMLTransformer {
     sourceFileNode.getElementsByTagName(TAG_LINE).elements.forEach { lineNode ->
       // The report only has lines with code, even a line that is only a brace, such as the end of a method that holds its return.
       val lineNumber = lineNode.getAttribute(ATTR_LINE_NUMBER).toInt()
-      val coveredInstructions = lineNode.getAttribute(ATTR_COVERED_INSTRUCTIONS).toInt()
-      val missedInstructions = lineNode.getAttribute(ATTR_MISSED_INSTRUCTIONS).toInt()
-      val coveredBranches = lineNode.getAttribute(ATTR_COVERED_BRANCHES).toInt()
-      val missedBranches = lineNode.getAttribute(ATTR_MISSED_BRANCHES).toInt()
+      val coveredInstructions = lineNode.optionalIntAttribute(ATTR_COVERED_INSTRUCTIONS)
+      val missedInstructions = lineNode.optionalIntAttribute(ATTR_MISSED_INSTRUCTIONS)
+      val coveredBranches = lineNode.optionalIntAttribute(ATTR_COVERED_BRANCHES)
+      val missedBranches = lineNode.optionalIntAttribute(ATTR_MISSED_BRANCHES)
 
       testSuiteBuilder.lineCoverageBuilders[lineNumber] =
         LineCoverageBuilder(
@@ -329,4 +329,6 @@ object XMLTransformer {
       if (potentialFile.isFile) potentialFile else null
     }
   }
+
+  private fun Element.optionalIntAttribute(name: String): Int = if (hasAttribute(name)) getAttribute(name).toInt() else 0
 }

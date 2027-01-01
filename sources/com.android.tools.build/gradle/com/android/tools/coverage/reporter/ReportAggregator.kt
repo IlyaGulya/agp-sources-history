@@ -42,7 +42,7 @@ class ReportAggregator {
   ): ReportModel {
     val report = ReportModel(reportName)
     val testPackagePrefix = testPackageId?.replace('.', '/')?.let { if (it.endsWith('/')) it else "$it/" }
-    val internalExclusions = exclusions.map { it.replace('.', '/') }.toSet()
+    val internalExclusions = exclusions.map { it.replace('.', '/').trimEnd('/') }.filter { it.isNotEmpty() }.toSet()
 
     // The lines of the methods of each class, which the class counts once each, as the build-time report does, even when the metadata
     // lists the class more than once.

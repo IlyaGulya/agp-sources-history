@@ -294,7 +294,6 @@ internal constructor(
     computeArtifactCollection(ConsumedConfigType.PROVIDED_CLASSPATH, ArtifactScope.PROJECT, PACKAGED_DEPENDENCIES, null).artifactFiles
 
   companion object {
-    const val CONFIG_NAME_ANDROID_APIS = "androidApis"
     const val CONFIG_NAME_LINTCHECKS = "lintChecks"
     const val CONFIG_NAME_LINTPUBLISH = "lintPublish"
     const val CONFIG_NAME_TESTED_APKS = "testedApks"

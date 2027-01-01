@@ -21,8 +21,10 @@ import com.android.build.api.artifact.impl.InternalScopedArtifacts
 import com.android.build.api.variant.ScopedArtifacts
 import com.android.build.gradle.internal.component.ApkCreationConfig
 import com.android.build.gradle.internal.component.TestComponentCreationConfig
+import com.android.build.gradle.internal.component.VariantCreationConfig
 import com.android.build.gradle.internal.publishing.AndroidArtifacts
 import com.android.build.gradle.internal.publishing.PublishingSpecs
+import com.android.build.gradle.internal.testsuites.impl.TestSuiteApkCreationConfig
 import org.gradle.api.file.FileCollection
 
 class ClassesClasspathUtils(
@@ -98,8 +100,15 @@ class ClassesClasspathUtils(
 
     desugaringClasspathForArtifactTransforms =
       if (dexExternalLibsInArtifactTransform) {
+        fun <T> onTestedVariant(action: (VariantCreationConfig) -> T): T? =
+          when (creationConfig) {
+            is TestComponentCreationConfig -> creationConfig.onTestedVariant(action)
+            is TestSuiteApkCreationConfig -> creationConfig.mainVariant.takeUnless { it.componentType.isAar }?.let(action)
+            else -> null
+          }
+
         val testedExternalLibs =
-          (creationConfig as? TestComponentCreationConfig)?.onTestedVariant {
+          onTestedVariant {
             it.variantDependencies
               .getArtifactCollection(
                 AndroidArtifacts.ConsumedConfigType.RUNTIME_CLASSPATH,
@@ -113,7 +122,7 @@ class ClassesClasspathUtils(
         // Because we do not want tested variant classes in the desugaring classpath for
         // external libraries, we explicitly remove it.
         val testedProject =
-          (creationConfig as? TestComponentCreationConfig)?.onTestedVariant {
+          onTestedVariant {
             val artifactType =
               PublishingSpecs.getVariantPublishingSpec(it.componentType)
                 .getSpec(AndroidArtifacts.ArtifactType.CLASSES_JAR, AndroidArtifacts.PublishedConfigType.RUNTIME_ELEMENTS)!!

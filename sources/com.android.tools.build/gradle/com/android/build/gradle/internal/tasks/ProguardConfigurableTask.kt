@@ -43,6 +43,7 @@ import com.android.build.gradle.internal.scope.InternalArtifactType.GENERATED_PR
 import com.android.build.gradle.internal.tasks.factory.VariantTaskCreationAction
 import com.android.build.gradle.internal.tasks.factory.features.OptimizationTaskCreationAction
 import com.android.build.gradle.internal.tasks.factory.features.OptimizationTaskCreationActionImpl
+import com.android.build.gradle.internal.testsuites.impl.TestSuiteApkCreationConfig
 import com.android.build.gradle.internal.utils.fromDisallowChanges
 import com.android.build.gradle.internal.utils.setDisallowChanges
 import com.android.build.gradle.options.BooleanOption
@@ -406,7 +407,15 @@ abstract class ProguardConfigurableTask(@get:Internal val projectLayout: Project
 
     private val shrinkingWithDynamicFeatures: Boolean = (creationConfig as? ApplicationCreationConfig)?.shrinkingWithDynamicFeatures == true
     protected val componentType: ComponentType = creationConfig.componentType
-    private val testedConfig = (creationConfig as? TestComponentCreationConfig)?.mainVariant
+    private val testedConfig =
+      when (creationConfig) {
+        is TestComponentCreationConfig -> creationConfig.mainVariant
+        // Library test APKs package the library and its runtime dependencies directly, so only non-AAR
+        // suites consume the tested variant's TESTED_CODE and mapping file as separate inputs while
+        // keeping all test classes.
+        is TestSuiteApkCreationConfig -> creationConfig.mainVariant.takeUnless { it.componentType.isAar }
+        else -> null
+      }
 
     // These filters assume a file can't be class and resourcesJar at the same time.
     private val referencedClasses: FileCollection
@@ -447,7 +456,7 @@ abstract class ProguardConfigurableTask(@get:Internal val projectLayout: Project
               }
             }
 
-            if (componentType.isTestComponent) {
+            if (componentType.isTestComponent || (creationConfig is TestSuiteApkCreationConfig && testedConfig != null)) {
               add(InternalScopedArtifacts.InternalScope.TESTED_CODE)
             }
           }

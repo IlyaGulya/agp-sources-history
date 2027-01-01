@@ -74,6 +74,7 @@ class TestSuiteTaskManager(project: Project, globalConfig: GlobalTaskCreationCon
       handleJacocoDependencies(apkCreationConfig)
       handleOnTheFlyCoverageDependencies(apkCreationConfig)
     }
+    populateDependencyStreams(apkCreationConfig)
     // The suite's test task passes the list to the test engine, for the coverage agent to instrument the classes that the report covers.
     if (CoverageClassListTask.isEnabled(apkCreationConfig.services, deviceCoverageEnabled)) {
       taskFactory.register(

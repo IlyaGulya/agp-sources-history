@@ -153,6 +153,7 @@ import com.android.build.gradle.internal.tasks.featuresplit.getFeatureName
 import com.android.build.gradle.internal.tasks.mlkit.GenerateMlModelClass
 import com.android.build.gradle.internal.tasks.runResourceShrinking
 import com.android.build.gradle.internal.test.AbstractTestDataImpl
+import com.android.build.gradle.internal.testsuites.impl.TestSuiteApkCreationConfig
 import com.android.build.gradle.internal.utils.COMPOSE_COMPILER_PLUGIN_ID
 import com.android.build.gradle.internal.utils.getKotlinAndroidPluginVersion
 import com.android.build.gradle.internal.utils.isKotlinKaptPluginApplied
@@ -298,6 +299,11 @@ abstract class TaskManager(@JvmField protected val project: Project, @JvmField p
     // we start doing queries to fill the streams.
     handleJacocoDependencies(creationConfig)
     handleOnTheFlyCoverageDependencies(creationConfig)
+    populateDependencyStreams(creationConfig)
+  }
+
+  /** Populates internal scoped artifact streams for [creationConfig] after coverage dependencies are configured. */
+  protected fun populateDependencyStreams(creationConfig: ComponentCreationConfig) {
     creationConfig.instrumentationCreationConfig?.configureAndLockAsmClassesVisitors(project.objects)
     fun getFinalRuntimeClassesJarsFromComponent(component: ComponentCreationConfig, scope: ArtifactScope): FileCollection {
       return component.instrumentationCreationConfig?.getDependenciesClassesJarsPostInstrumentation(scope)
@@ -378,10 +384,19 @@ abstract class TaskManager(@JvmField protected val project: Project, @JvmField p
     creationConfig.artifacts
       .forScope(InternalScopedArtifacts.InternalScope.COMPILE_ONLY)
       .setInitialContent(ScopedArtifact.CLASSES, creationConfig.providedOnlyClasspath)
-    (creationConfig as? TestComponentCreationConfig)?.onTestedVariant { testedVariant ->
+    fun setTestedCode(testedVariant: VariantCreationConfig) {
       creationConfig.artifacts
         .forScope(InternalScopedArtifacts.InternalScope.TESTED_CODE)
         .setInitialContent(ScopedArtifact.CLASSES, getFinalRuntimeClassesJarsFromComponent(testedVariant, ArtifactScope.ALL))
+    }
+    when (creationConfig) {
+      is TestComponentCreationConfig -> creationConfig.onTestedVariant(::setTestedCode)
+      is TestSuiteApkCreationConfig ->
+        // Library test APKs package the library and its runtime dependencies directly, so only non-AAR
+        // suites need the tested variant's runtime classes as a separate reference scope.
+        if (!creationConfig.mainVariant.componentType.isAar) {
+          setTestedCode(creationConfig.mainVariant)
+        }
     }
   }
 

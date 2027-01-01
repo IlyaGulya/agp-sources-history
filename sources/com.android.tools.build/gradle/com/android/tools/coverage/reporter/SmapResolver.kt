@@ -111,11 +111,11 @@ class SmapResolver(smapString: String) {
     val regex = Regex("""^(\d+)(?:#(\d+))?(?:,(\d+))?:(\d+)(?:,(\d+))?$""")
     val match = regex.find(line) ?: return
 
-    val inputStart = match.groupValues[1].toInt()
-    val fileId = match.groupValues[2].takeIf { it.isNotEmpty() }?.toInt() ?: 1
-    val repeat = match.groupValues[3].takeIf { it.isNotEmpty() }?.toInt() ?: 1
-    val outputStart = match.groupValues[4].toInt()
-    val outputRepeat = match.groupValues[5].takeIf { it.isNotEmpty() }?.toInt() ?: repeat
+    val inputStart = match.groupValues[1].toIntOrNull() ?: return
+    val fileId = if (match.groupValues[2].isEmpty()) 1 else match.groupValues[2].toIntOrNull() ?: return
+    val repeat = if (match.groupValues[3].isEmpty()) 1 else match.groupValues[3].toIntOrNull() ?: return
+    val outputStart = match.groupValues[4].toIntOrNull() ?: return
+    val outputRepeat = if (match.groupValues[5].isEmpty()) repeat else match.groupValues[5].toIntOrNull() ?: return
 
     lineMappings.add(
       LineMapping(

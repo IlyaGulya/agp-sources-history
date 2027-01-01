@@ -1073,6 +1073,12 @@ abstract class AndroidLintTask : NonIncrementalTask() {
     this.dynamicFeatureLintModels.disallowChanges()
     // Wire the lint models and partial results of project dependencies, matching Android variants.
     val projectOptions = taskCreationServices.projectOptions
+    val commonLintDependencyConfig =
+      if (isCommonKmp) {
+        kotlinExtensionWrapper?.registerCommonMainLintDependenciesConfiguration(project)?.get()
+      } else {
+        null
+      }
     val dependencyConfigurations =
       when {
         isCommonKmp -> emptyList()
@@ -1086,6 +1092,19 @@ abstract class AndroidLintTask : NonIncrementalTask() {
         else -> kotlinExtensionWrapper.findMainJvmDependencyConfigurations(project, jvmTargetNames)
       }
     fun addDependencyArtifacts(lintModelType: ArtifactType, partialResultsType: ArtifactType) {
+      if (isCommonKmp) {
+        if (kotlinExtensionWrapper != null && commonLintDependencyConfig != null) {
+          mainDependencyLintModels.from(
+            kotlinExtensionWrapper.getCommonMainLintArtifactCollection(project, commonLintDependencyConfig, lintModelType).artifactFiles
+          )
+          dependencyPartialResults.from(
+            kotlinExtensionWrapper
+              .getCommonMainLintArtifactCollection(project, commonLintDependencyConfig, partialResultsType)
+              .artifactFiles
+          )
+        }
+        return
+      }
       for (configuration in dependencyConfigurations) {
         mainDependencyLintModels.from(
           VariantDependencies.getArtifactFileCollection(project, projectOptions, configuration, ArtifactScope.PROJECT, lintModelType)

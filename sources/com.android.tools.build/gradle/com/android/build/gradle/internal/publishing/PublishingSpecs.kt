@@ -379,6 +379,8 @@ class PublishingSpecs {
         runtime(COMPILED_LOCAL_RESOURCES, ArtifactType.COMPILED_DEPENDENCIES_RESOURCES)
         runtime(ANDROID_RES_SOURCE_SET_PATH_MAP, ArtifactType.ANDROID_RES_SOURCE_SET_MAPPING)
         runtime(LIBRARY_ART_PROFILE, ArtifactType.ART_PROFILE)
+        // Triggers per-suite test results, coverage data, coverage classes, and JaCoCo classpath publishing in publishBuildArtifacts.
+        runtime(VARIANT_TEST_RESULTS, ArtifactType.TEST_RESULTS)
 
         // Publish lint artifacts to API_AND_RUNTIME_ELEMENTS to support compileOnly module
         // dependencies.

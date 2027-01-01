@@ -36,9 +36,11 @@ import com.android.build.gradle.internal.component.ComponentCreationConfig
 import com.android.build.gradle.internal.component.KmpComponentCreationConfig
 import com.android.build.gradle.internal.component.KmpCreationConfig
 import com.android.build.gradle.internal.component.TaskCreationConfig
+import com.android.build.gradle.internal.coverage.tasks.TestReportCreationConfigImpl
 import com.android.build.gradle.internal.lint.LintTaskManager
 import com.android.build.gradle.internal.plugins.LINT_PLUGIN_ID
 import com.android.build.gradle.internal.publishing.AndroidArtifacts
+import com.android.build.gradle.internal.publishing.registerJacocoClasspathByTestSuite
 import com.android.build.gradle.internal.res.ConvertShrunkResourcesToBinaryTask
 import com.android.build.gradle.internal.res.GenerateApiPublicTxtTask
 import com.android.build.gradle.internal.res.GenerateEmptyResourceFilesTask
@@ -51,6 +53,7 @@ import com.android.build.gradle.internal.tasks.factory.TaskConfigAction
 import com.android.build.gradle.internal.tasks.factory.TaskProviderCallback
 import com.android.build.gradle.internal.tasks.factory.dependsOn
 import com.android.build.gradle.internal.tasks.factory.registerTask
+import com.android.build.gradle.internal.test.tasks.CoverageMetadataTask
 import com.android.build.gradle.options.BooleanOption
 import com.android.build.gradle.tasks.BundleAar
 import com.android.build.gradle.tasks.CompileLibraryResourcesTask
@@ -84,6 +87,13 @@ class KmpTaskManager(project: Project, global: GlobalTaskCreationConfig) : TaskM
     createMainVariantTasks(project, variant)
     unitTest?.let { createUnitTestTasks(project, unitTest) }
     androidTest?.let { createAndroidTestTasks(project, androidTest) }
+
+    // As for Android libraries: registers coverage classes, metadata, and version-scoped JaCoCo classpaths before publishing per-suite
+    // test results and coverage data.
+    val testReportCreationConfig = TestReportCreationConfigImpl(variant, listOfNotNull(unitTest, androidTest))
+    taskFactory.register(BundleLibraryClassesDir.CoverageClassesCreationAction(variant))
+    taskFactory.register(CoverageMetadataTask.CreationAction(testReportCreationConfig))
+    registerJacocoClasspathByTestSuite(project, taskFactory, variant)
 
     taskFactory.register(PrepareLintJarForPublish.CreationAction(globalConfig))
     variant.artifacts.copy(InternalArtifactType.LINT_PUBLISH_JAR, globalConfig.globalArtifacts)

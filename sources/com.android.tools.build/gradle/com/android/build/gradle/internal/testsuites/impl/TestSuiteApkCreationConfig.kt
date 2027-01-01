@@ -16,6 +16,7 @@
 
 package com.android.build.gradle.internal.testsuites.impl
 
+import com.android.SdkConstants
 import com.android.build.api.artifact.impl.ArtifactsImpl
 import com.android.build.api.component.impl.features.DexingImpl
 import com.android.build.api.dsl.CommonExtension
@@ -40,6 +41,10 @@ import com.android.build.gradle.internal.component.VariantCreationConfig
 import com.android.build.gradle.internal.component.features.DexingCreationConfig
 import com.android.build.gradle.internal.component.features.InstrumentationCreationConfig
 import com.android.build.gradle.internal.dependency.VariantDependencies
+import com.android.build.gradle.internal.dependency.getProvidedClasspath
+import com.android.build.gradle.internal.publishing.AndroidArtifacts
+import com.android.build.gradle.internal.publishing.AndroidArtifacts.ArtifactScope
+import com.android.build.gradle.internal.publishing.AndroidArtifacts.ConsumedConfigType
 import com.android.build.gradle.internal.scope.InternalArtifactType
 import com.android.build.gradle.internal.scope.MutableTaskContainer
 import com.android.build.gradle.internal.services.BuiltInKaptSupportMode
@@ -53,8 +58,11 @@ import com.android.builder.core.ComponentTypeImpl
 import com.android.builder.errors.IssueReporter
 import com.android.utils.appendCapitalized
 import java.io.File
+import java.util.Locale
+import java.util.function.Predicate
 import org.gradle.api.JavaVersion
 import org.gradle.api.file.Directory
+import org.gradle.api.file.FileCollection
 import org.gradle.api.provider.Provider
 
 class TestSuiteApkCreationConfig(val testSuite: TestSuiteCreationConfig, val sourceContainer: TestSuiteSourceContainer) :
@@ -181,6 +189,30 @@ class TestSuiteApkCreationConfig(val testSuite: TestSuiteCreationConfig, val sou
       isSelfInstrumenting = false,
       sourceSetConfigurationsMap = emptyMap(),
     )
+  }
+
+  override val providedOnlyClasspath: FileCollection by lazy {
+    getProvidedClasspath(
+      compileClasspath =
+        variantDependencies.getArtifactCollection(
+          ConsumedConfigType.COMPILE_CLASSPATH,
+          ArtifactScope.ALL,
+          AndroidArtifacts.ArtifactType.CLASSES_JAR,
+        ),
+      runtimeClasspath =
+        variantDependencies.getArtifactCollection(
+          ConsumedConfigType.RUNTIME_CLASSPATH,
+          ArtifactScope.ALL,
+          AndroidArtifacts.ArtifactType.CLASSES_JAR,
+        ),
+    )
+  }
+
+  override fun computeLocalFileDependencies(filePredicate: Predicate<File>): FileCollection =
+    variantDependencies.computeLocalFileDependencies(testSuite.variantServices, filePredicate)
+
+  override fun computeLocalPackagedJars(): FileCollection = computeLocalFileDependencies { file ->
+    file.name.lowercase(Locale.US).endsWith(SdkConstants.DOT_JAR)
   }
 
   override val dexing: DexingCreationConfig by lazy {

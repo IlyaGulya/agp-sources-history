@@ -23,6 +23,7 @@ import com.android.build.api.variant.impl.HasHostTestsCreationConfig
 import com.android.build.gradle.internal.component.ComponentCreationConfig
 import com.android.build.gradle.internal.component.DeviceTestCreationConfig
 import com.android.build.gradle.internal.component.VariantCreationConfig
+import com.android.build.gradle.internal.coverage.JacocoConfigurations
 import com.android.build.gradle.internal.coverage.getTestSuiteJacocoVersion
 import com.android.build.gradle.internal.coverage.getUnitTestJacocoVersion
 import com.android.build.gradle.internal.dependency.AndroidAttributes
@@ -272,8 +273,10 @@ internal fun jacocoVersionForTestSuite(
   }
 
 /**
- * Lazily registers a [CollectJacocoClasspathTask] per distinct JaCoCo version used by the test suites of [creationConfig] that collect
- * coverage, storing the output directory provider per suite on `creationConfig.taskContainer.jacocoClasspathByTestSuite`.
+ * Registers, per distinct JaCoCo version used by the test suites of [creationConfig] that collect coverage:
+ * - the configuration with its classpath, for the tasks that compute coverage;
+ * - if the variant produces its coverage classes, a [CollectJacocoClasspathTask], storing the output directory provider per suite on
+ *   `creationConfig.taskContainer.jacocoClasspathByTestSuite`.
  *
  * Call once all test tasks of [creationConfig] have been registered.
  */
@@ -282,12 +285,16 @@ internal fun registerJacocoClasspathByTestSuite(
   taskFactory: TaskFactory,
   creationConfig: ComponentCreationConfig,
 ) {
-  if (localCoverageClasses(creationConfig) == null) return
   val coverageSuites = testCoverageDataByTestSuite(creationConfig).keys
   if (coverageSuites.isEmpty()) return
+  val producesCoverageClasses = localCoverageClasses(creationConfig) != null
   val outputDirByVersion = linkedMapOf<String, Provider<Directory>>()
   for (suite in coverageSuites) {
     val jacocoVersion = jacocoVersionForTestSuite(project, creationConfig, suite) ?: continue
+    // Tasks get this configuration when they're configured. It must exist by then: Gradle can be iterating over the configurations of the
+    // project, such as for the outgoingVariants task, which fails if one is added.
+    JacocoConfigurations.getJacocoAntTaskConfigurationForVersion(project, jacocoVersion)
+    if (!producesCoverageClasses) continue
     val outputDir =
       outputDirByVersion.getOrPut(jacocoVersion) {
         CollectJacocoClasspathTask.registerOrGet(project, taskFactory, jacocoVersion).flatMap { it.outputDir }

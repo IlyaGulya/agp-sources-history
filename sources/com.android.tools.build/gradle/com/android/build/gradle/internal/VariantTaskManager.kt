@@ -644,7 +644,6 @@ abstract class VariantTaskManager<VariantBuilderT : VariantBuilder, VariantT : V
   }
 
   private fun registerJacocoClasspathTasks() {
-    if (!isReportAggregationEnabled) return
     for (variant in variantPropertiesList) {
       registerJacocoClasspathByTestSuite(project, taskFactory, variant)
     }
